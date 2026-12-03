@@ -189,7 +189,9 @@ structured(hpack, S0) ->
 structured(h1, S0) ->
     h1_message(S0);
 structured(accept_query, S0) ->
-    accept_query_value(S0).
+    accept_query_value(S0);
+structured(multipart, S0) ->
+    multipart_body(S0).
 
 %%%-----------------------------------------------------------------------------
 %%% WEBSOCKET (RFC 6455 SECTION 5.2)
@@ -733,6 +735,88 @@ accept_query_param_values() ->
             <<>>
         ]
     }.
+
+%%%-----------------------------------------------------------------------------
+%%% MULTIPART (RFC 2046 SECTION 5.1.1)
+%%%-----------------------------------------------------------------------------
+-doc """
+A `multipart/*` body that starts with its dash-boundary, so that the target
+reads the boundary from the first line. Each part takes the line end of its
+delimiter, its header block and its body from lists that mix the grammar with
+one broken rule: padding, a bare LF, a bare CR, an obs-fold line, a NUL, a
+block over the size limit, and body octets that hold prefixes of the
+delimiter.
+""".
+-spec multipart_body(state()) -> {binary(), state()}.
+multipart_body(S0) ->
+    {Boundary, S1} = pick(
+        [<<"bnd">>, <<"----WebKitFormBoundaryoxzpgIBEWKgvlvmd">>, <<"a">>, <<"x y">>, <<"'()+_,-./:=?">>],
+        S0
+    ),
+    {Preamble, S2} = pick(
+        [<<>>, <<>>, <<>>, <<"preamble\r\n">>, <<"\r\n">>, <<"x--", Boundary/binary, "\r\n">>],
+        S1
+    ),
+    {Count, S3} = uniform0(6, S2),
+    {Parts, S4} = multipart_parts(Count, Boundary, S3, []),
+    {Close, S5} = pick(
+        [<<"--">>, <<"--">>, <<"--\r\n">>, <<"-- \t\r\nepilogue">>, <<"-">>, <<>>, <<"-x">>, <<" --">>],
+        S4
+    ),
+    {iolist_to_binary([Preamble, "--", Boundary, Parts, Close]), S5}.
+
+-spec multipart_parts(non_neg_integer(), binary(), state(), [iodata()]) -> {iodata(), state()}.
+multipart_parts(0, _Boundary, S, Acc) ->
+    {lists:reverse(Acc), S};
+multipart_parts(N, Boundary, S0, Acc) ->
+    {LineEnd, S1} = pick(
+        [<<"\r\n">>, <<"\r\n">>, <<"\r\n">>, <<"\r\n">>, <<" \t\r\n">>, <<"\n">>, <<"\r">>, <<"x\r\n">>],
+        S0
+    ),
+    {Headers, S2} = pick(multipart_header_blocks(), S1),
+    {Body, S3} = multipart_part_body(Boundary, S2),
+    multipart_parts(N - 1, Boundary, S3, [[LineEnd, Headers, Body, "\r\n--", Boundary] | Acc]).
+
+-spec multipart_header_blocks() -> [binary(), ...].
+multipart_header_blocks() ->
+    [
+        <<"\r\n">>,
+        <<"Content-Disposition: form-data; name=\"a\"\r\n\r\n">>,
+        <<"Content-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
+          "Content-Type: text/plain\r\n\r\n">>,
+        <<"content-type: text/plain\r\nx: y\r\n\r\n">>,
+        <<"a: ", 16#80, 16#FF, "\r\n\r\n">>,
+        <<"a: b\nc: d\r\n\r\n">>,
+        <<"a: b\n\n">>,
+        <<"\n">>,
+        <<"a: b\r\n c\r\n\r\n">>,
+        <<"nocolon\r\n\r\n">>,
+        <<"a: b", 0, "\r\n\r\n">>,
+        <<"a: b\rc\r\n\r\n">>,
+        <<"x: ", (binary:copy(<<"v">>, 300))/binary, "\r\n\r\n">>,
+        <<"a: 1\r\nb: 2\r\nc: 3\r\nd: 4\r\ne: 5\r\nf: 6\r\ng: 7\r\nh: 8\r\ni: 9\r\n\r\n">>,
+        <<"a: 1\r\n">>
+    ].
+
+-spec multipart_part_body(binary(), state()) -> {binary(), state()}.
+multipart_part_body(Boundary, S0) ->
+    {Size, S1} = uniform0(48, S0),
+    {Octets, S2} = random_bytes(Size, S1),
+    Delimiter = <<"\r\n--", Boundary/binary>>,
+    {Cut, S3} = uniform(byte_size(Delimiter), S2),
+    {Tail, S4} = pick(
+        [
+            <<>>,
+            <<>>,
+            <<"\r\n">>,
+            <<"\r">>,
+            binary:part(Delimiter, 0, Cut - 1),
+            <<Delimiter/binary, "x">>,
+            <<"--", Boundary/binary>>
+        ],
+        S3
+    ),
+    {<<Octets/binary, Tail/binary>>, S4}.
 
 %%%-----------------------------------------------------------------------------
 %%% RANDOM PRIMITIVES

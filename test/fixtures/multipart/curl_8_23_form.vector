@@ -1,0 +1,40 @@
+{source, <<"curl 8.23.0 with one -F option for each part, sent to the capture server. The server saved the raw request body.">>}.
+{boundary, <<"------------------------IVdf2nLMxhRACQLI3voAub">>}.
+{events, [
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"title\"">>}]},
+    {body, <<"hello">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a%22b\"">>}]},
+    {body, <<"quote">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a\\b\"">>}]},
+    {body, <<"backslash">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>, <<"form-data; name=\"f_plain\"; filename=\"plain.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"plain text\r\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>,
+            <<"form-data; name=\"f_backslash\"; filename=\"back\\slash.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"backslash\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>, <<"form-data; name=\"f_quote\"; filename=\"q%22uote.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"quote\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>,
+            <<"form-data; name=\"f_utf8\"; filename=\"na\xC3\xAFve-\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"utf-8\n">>},
+    end_of_part,
+    done
+]}.

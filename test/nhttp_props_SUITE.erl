@@ -19,6 +19,7 @@ This suite runs all property tests defined in:
 - nhttp_media_type_props
 - nhttp_form_data_props
 - nhttp_accept_query_props
+- nhttp_multipart_props
 """.
 
 -include_lib("common_test/include/ct.hrl").
@@ -47,7 +48,8 @@ all() ->
         {group, lib_props},
         {group, media_type_props},
         {group, form_data_props},
-        {group, accept_query_props}
+        {group, accept_query_props},
+        {group, multipart_props}
     ].
 
 groups() ->
@@ -222,6 +224,11 @@ groups() ->
         ]},
         {accept_query_props, [parallel], [
             accept_query_encode_parse_roundtrip
+        ]},
+        {multipart_props, [parallel], [
+            multipart_chunking_invariance,
+            multipart_one_octet_at_a_time,
+            multipart_no_empty_body_event
         ]}
     ].
 
@@ -743,3 +750,16 @@ form_data_serialized_parses_to_normal_form(Config) ->
 
 accept_query_encode_parse_roundtrip(Config) ->
     run_property(nhttp_accept_query_props, prop_encode_parse_roundtrip, Config).
+
+%%%-----------------------------------------------------------------------------
+%%% MULTIPART PROPERTY TESTS
+%%%-----------------------------------------------------------------------------
+
+multipart_chunking_invariance(Config) ->
+    run_property(nhttp_multipart_props, prop_chunking_invariance, Config).
+
+multipart_one_octet_at_a_time(Config) ->
+    run_property(nhttp_multipart_props, prop_one_octet_at_a_time, Config).
+
+multipart_no_empty_body_event(Config) ->
+    run_property(nhttp_multipart_props, prop_no_empty_body_event, Config).

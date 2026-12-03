@@ -1,0 +1,60 @@
+{source, <<"Firefox 161.0 on Linux x86_64. The owner submitted the test form of the capture server, and the server saved the raw request body.">>}.
+{boundary, <<"----geckoformboundarye29bb571b6a22d8364f19f78706aea6">>}.
+{events, [
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"title\"">>}]},
+    {body, <<"hello">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a%22b\"">>}]},
+    {body, <<"quote">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a\\b\"">>}]},
+    {body, <<"backslash">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a%b\"">>}]},
+    {body, <<"percent">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a%0D%0Ab\"">>}]},
+    {body, <<"crlf">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a%0D%0Ab\"">>}]},
+    {body, <<"lf">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"\xC3\xB1ame\"">>}]},
+    {body, <<"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"notes\"">>}]},
+    {body, <<"line one\r\nline two">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>, <<"form-data; name=\"f_plain\"; filename=\"plain.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"plain text\r\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>,
+            <<"form-data; name=\"f_backslash\"; filename=\"back\\slash.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"backslash\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>, <<"form-data; name=\"f_quote\"; filename=\"q%22uote.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"quote\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>,
+            <<"form-data; name=\"f_utf8\"; filename=\"na\xC3\xAFve-\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.txt\"">>},
+        {<<"content-type">>, <<"text/plain">>}
+    ]},
+    {body, <<"utf-8\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>, <<"form-data; name=\"f_none\"; filename=\"\"">>},
+        {<<"content-type">>, <<"application/octet-stream">>}
+    ]},
+    end_of_part,
+    done
+]}.

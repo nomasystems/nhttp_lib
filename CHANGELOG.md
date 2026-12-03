@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nhttp_form_data:part/1` reads the name, the filename and the content
   type of one `multipart/form-data` part (RFC 7578). It refuses a repeated
   `name` or `filename` parameter and ignores `filename*`.
+- `nhttp_multipart:decoder/2`, `decode/2` and `finish/1` decode a `multipart/*`
+  body incrementally (RFC 2046 Section 5.1.1). A body event above 64 octets
+  is a sub-binary of the input, so the decoder does not copy a large body.
+  The decoder accepts transport padding. It refuses a bare LF and a
+  delimiter that is the prefix of a line. It takes the limits
+  `max_header_size`, `max_headers_count` and `max_parts`.
 
 ## [2.1.1]
 

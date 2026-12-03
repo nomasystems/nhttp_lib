@@ -17,7 +17,15 @@ Section 5.1.
 
 all() ->
     [
-        {group, boundary}
+        {group, boundary},
+        {group, decoder},
+        {group, decode},
+        {group, delimiter},
+        {group, part_headers},
+        {group, limits},
+        {group, finish},
+        {group, vectors},
+        {group, binary_cost}
     ].
 
 groups() ->
@@ -37,6 +45,89 @@ groups() ->
             not_multipart,
             any_multipart_subtype,
             type_and_name_fold_case
+        ]},
+        {decoder, [parallel], [
+            decoder_checks_boundary,
+            decoder_accepts_seventy_octet_boundary
+        ]},
+        {decode, [parallel], [
+            one_part,
+            two_parts,
+            no_preamble,
+            preamble,
+            preamble_of_empty_lines,
+            boundary_mid_line_in_preamble,
+            epilogue,
+            part_without_headers,
+            part_without_body,
+            part_with_empty_body_line,
+            empty_input,
+            zero_parts,
+            body_ends_with_crlf,
+            other_boundary_in_body,
+            boundary_mid_line_in_body,
+            cr_before_delimiter,
+            bare_lf_before_boundary_is_data,
+            body_slices_hold_the_input,
+            two_body_events_at_most,
+            epilogue_is_discarded_after_done
+        ]},
+        {delimiter, [parallel], [
+            padding_after_first_delimiter,
+            padding_after_inner_delimiter,
+            padding_after_close_delimiter,
+            padding_before_close_dashes,
+            boundary_prefix_in_body,
+            boundary_prefix_at_first_delimiter,
+            single_dash_after_boundary,
+            bare_cr_after_boundary,
+            bare_lf_after_first_boundary,
+            bare_lf_after_padding,
+            bare_lf_after_inner_boundary
+        ]},
+        {part_headers, [parallel], [
+            header_names_are_lowercase,
+            header_value_ows_is_trimmed,
+            header_value_obs_text,
+            header_without_colon,
+            header_name_not_token,
+            header_obs_fold,
+            header_value_nul,
+            header_value_bare_cr,
+            bare_lf_inside_header_block,
+            bare_lf_ends_header_block,
+            bare_lf_opens_header_block
+        ]},
+        {limits, [parallel], [
+            max_header_size_at_limit,
+            max_header_size_over_limit,
+            max_header_size_counts_padding,
+            max_header_size_bounds_incomplete_block,
+            max_headers_count_at_limit,
+            max_headers_count_over_limit,
+            max_parts_at_limit,
+            max_parts_over_limit,
+            max_parts_zero_parts
+        ]},
+        {finish, [parallel], [
+            finish_in_preamble,
+            finish_after_boundary,
+            finish_after_single_dash,
+            finish_inside_headers,
+            finish_inside_body,
+            finish_inside_delimiter,
+            finish_after_done
+        ]},
+        {vectors, [parallel], [
+            vector_chrome_158_form,
+            vector_chrome_158_empty,
+            vector_firefox_161_form,
+            vector_firefox_161_empty,
+            vector_curl_8_23_form,
+            vector_go_1_27_form
+        ]},
+        {binary_cost, [], [
+            decode_64k_x16_allocates_below_delimiter
         ]}
     ].
 
@@ -133,8 +224,568 @@ type_and_name_fold_case(_Config) ->
     ?assertEqual({ok, <<"AbC">>}, boundary(<<"MULTIPART/Form-Data; BOUNDARY=AbC">>)).
 
 %%%-----------------------------------------------------------------------------
+%%% DECODER
+%%%-----------------------------------------------------------------------------
+
+decoder_checks_boundary(_Config) ->
+    lists:foreach(
+        fun(Boundary) ->
+            ?assertEqual(
+                {error, invalid_boundary}, nhttp_multipart:decoder(Boundary, #{}), Boundary
+            )
+        end,
+        [<<>>, <<"ab ">>, binary:copy(<<"a">>, 71), <<"a\rb">>, <<"a\nb">>, <<"a!b">>]
+    ).
+
+decoder_accepts_seventy_octet_boundary(_Config) ->
+    B = binary:copy(<<"a">>, 70),
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(B, <<"--", B/binary, "\r\n\r\nx\r\n--", B/binary, "--">>, #{})
+    ).
+
+%%%-----------------------------------------------------------------------------
+%%% DECODE
+%%%-----------------------------------------------------------------------------
+
+one_part(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, [{<<"a">>, <<"1">>}]}, {body, <<"hello">>}, end_of_part, done]},
+        run(<<"--bnd\r\na: 1\r\n\r\nhello\r\n--bnd--\r\n">>)
+    ).
+
+two_parts(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {headers, [{<<"a">>, <<"1">>}]},
+            {body, <<"one">>},
+            end_of_part,
+            {headers, [{<<"b">>, <<"2">>}, {<<"c">>, <<"3">>}]},
+            {body, <<"two">>},
+            end_of_part,
+            done
+        ]},
+        run(<<"--bnd\r\na: 1\r\n\r\none\r\n--bnd\r\nb: 2\r\nc: 3\r\n\r\ntwo\r\n--bnd--\r\n">>)
+    ).
+
+no_preamble(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd--">>)
+    ).
+
+preamble(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"This is the preamble.\r\nline two\r\n--bnd\r\n\r\nx\r\n--bnd--">>)
+    ).
+
+%% RFC 9110 Section 14.6: extra CRLFs can come before the first boundary.
+preamble_of_empty_lines(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"\r\n\r\n--bnd\r\n\r\nx\r\n--bnd--">>)
+    ).
+
+boundary_mid_line_in_preamble(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"pre--bnd--\r\nmore --bnd\r\n--bnd\r\n\r\nx\r\n--bnd--">>)
+    ).
+
+epilogue(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd--\r\nepilogue\r\n--bnd\r\n\r\ny\r\n--bnd--\r\n">>)
+    ).
+
+part_without_headers(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"body">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nbody\r\n--bnd--">>)
+    ).
+
+%% RFC 2046 Section 5.1.1: `body-part := MIME-part-headers [CRLF *OCTET]`.
+part_without_body(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, [{<<"a">>, <<"1">>}]}, end_of_part, done]},
+        run(<<"--bnd\r\na: 1\r\n\r\n--bnd--">>)
+    ),
+    ?assertEqual(
+        {ok, [{headers, []}, end_of_part, {headers, []}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\n--bnd\r\n\r\n--bnd--">>)
+    ).
+
+part_with_empty_body_line(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, [{<<"a">>, <<"1">>}]}, end_of_part, done]},
+        run(<<"--bnd\r\na: 1\r\n\r\n\r\n--bnd--">>)
+    ).
+
+empty_input(_Config) ->
+    ?assertEqual({error, truncated}, run(<<>>)).
+
+zero_parts(_Config) ->
+    ?assertEqual({ok, [done]}, run(<<"--bnd--">>)),
+    ?assertEqual({ok, [done]}, run(<<"--bnd--\r\n">>)),
+    ?assertEqual({ok, [done]}, run(<<"preamble\r\n--bnd--\r\n">>)).
+
+body_ends_with_crlf(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x\r\n">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n\r\n--bnd--">>)
+    ).
+
+other_boundary_in_body(_Config) ->
+    Data = <<"a\r\n--other\r\nb\r\n--bn\r\nc\r\n--\r\n-\r\n\r">>,
+    ?assertEqual(
+        {ok, [{headers, []}, {body, Data}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\n", Data/binary, "\r\n--bnd--">>)
+    ).
+
+%% RFC 2046 Section 5.1.1: a delimiter starts with CRLF.
+boundary_mid_line_in_body(_Config) ->
+    Data = <<"x--bnd\r\ny --bnd--\r\n\t--bnd">>,
+    ?assertEqual(
+        {ok, [{headers, []}, {body, Data}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\n", Data/binary, "\r\n--bnd--">>)
+    ).
+
+cr_before_delimiter(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x\r">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\r\n--bnd--">>)
+    ),
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"\r\r\r">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\n\r\r\r\r\n--bnd--">>)
+    ).
+
+bare_lf_before_boundary_is_data(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x\n--bnd--">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\n--bnd--\r\n--bnd--">>)
+    ).
+
+body_slices_hold_the_input(_Config) ->
+    Payload = binary:copy(<<"0123456789abcdef">>, 4096),
+    Input = <<"--bnd\r\n\r\n", Payload/binary, "\r\n--bnd--">>,
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{}),
+    {ok, [{headers, []}, {body, Slice}, end_of_part, done], _D1} =
+        nhttp_multipart:decode(Input, D0),
+    ?assertEqual(Payload, Slice),
+    ?assertEqual(byte_size(Input), binary:referenced_byte_size(Slice)).
+
+two_body_events_at_most(_Config) ->
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{}),
+    {ok, E1, D1} = nhttp_multipart:decode(<<"--bnd\r\n\r\nabc\r\n--bn">>, D0),
+    ?assertEqual([{headers, []}, {body, <<"abc">>}], E1),
+    {ok, E2, D2} = nhttp_multipart:decode(<<"x\r\n-">>, D1),
+    ?assertEqual([{body, <<"\r\n--bn">>}, {body, <<"x">>}], E2),
+    {ok, E3, D3} = nhttp_multipart:decode(<<"y">>, D2),
+    ?assertEqual([{body, <<"\r\n-">>}, {body, <<"y">>}], E3),
+    {ok, E4, D4} = nhttp_multipart:decode(<<"\r">>, D3),
+    ?assertEqual([], E4),
+    {ok, E5, D5} = nhttp_multipart:decode(<<"\n--bnd--">>, D4),
+    ?assertEqual([end_of_part, done], E5),
+    ?assertEqual(ok, nhttp_multipart:finish(D5)).
+
+epilogue_is_discarded_after_done(_Config) ->
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{}),
+    {ok, [done], D1} = nhttp_multipart:decode(<<"--bnd--">>, D0),
+    {ok, [], D2} = nhttp_multipart:decode(<<"garbage\r\n--bnd\r\n\r\nx\r\n--bnd--">>, D1),
+    {ok, [], D3} = nhttp_multipart:decode(<<"\n\r\0">>, D2),
+    ?assertEqual(ok, nhttp_multipart:finish(D3)).
+
+%%%-----------------------------------------------------------------------------
+%%% DELIMITER
+%%%-----------------------------------------------------------------------------
+
+%% RFC 2046 Section 5.1.1: receivers MUST handle transport padding.
+padding_after_first_delimiter(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd \t \r\n\r\nx\r\n--bnd--">>)
+    ).
+
+padding_after_inner_delimiter(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {headers, []},
+            {body, <<"x">>},
+            end_of_part,
+            {headers, []},
+            {body, <<"y">>},
+            end_of_part,
+            done
+        ]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd\t\r\n\r\ny\r\n--bnd--">>)
+    ).
+
+padding_after_close_delimiter(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd-- \t\r\nepilogue">>)
+    ).
+
+padding_before_close_dashes(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bnd --">>)).
+
+%% RFC 2046 Section 5.1: the delimiter MUST NOT be the prefix of a line.
+boundary_prefix_in_body(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bndx\r\n--bnd--">>)).
+
+boundary_prefix_at_first_delimiter(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bndx\r\n\r\nx\r\n--bnd--">>)),
+    ?assertEqual({error, invalid_delimiter}, run(<<"pre\r\n--bnd-x\r\n">>)).
+
+single_dash_after_boundary(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bnd-x">>)).
+
+bare_cr_after_boundary(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\rx">>)),
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\r\n">>)).
+
+bare_lf_after_first_boundary(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\n\r\nx\r\n--bnd--">>)).
+
+bare_lf_after_padding(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd \n\r\nx\r\n--bnd--">>)).
+
+bare_lf_after_inner_boundary(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\r\nx\r\n--bnd\n\r\ny\r\n--bnd--">>)).
+
+%%%-----------------------------------------------------------------------------
+%%% PART HEADERS
+%%%-----------------------------------------------------------------------------
+
+header_names_are_lowercase(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {headers, [
+                {<<"content-disposition">>, <<"form-data; name=\"a\"">>},
+                {<<"content-type">>, <<"text/plain">>},
+                {<<"x-custom">>, <<"V">>}
+            ]},
+            {body, <<"x">>},
+            end_of_part,
+            done
+        ]},
+        run(
+            part(<<
+                "Content-Disposition: form-data; name=\"a\"\r\n"
+                "Content-Type: text/plain\r\n"
+                "X-CUSTOM: V\r\n\r\n"
+            >>)
+        )
+    ).
+
+header_value_ows_is_trimmed(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {headers, [{<<"a">>, <<"v w">>}, {<<"b">>, <<>>}]}, {body, <<"x">>}, end_of_part, done
+        ]},
+        run(part(<<"a:  \t v w \t\r\nb:\r\n\r\n">>))
+    ).
+
+header_value_obs_text(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {headers, [{<<"a">>, <<16#80, 16#FF, 16#C3, 16#A9>>}]},
+            {body, <<"x">>},
+            end_of_part,
+            done
+        ]},
+        run(part(<<"a: ", 16#80, 16#FF, 16#C3, 16#A9, "\r\n\r\n">>))
+    ).
+
+header_without_colon(_Config) ->
+    ?assertEqual({error, invalid_header}, run(part(<<"nocolon\r\n\r\n">>))).
+
+header_name_not_token(_Config) ->
+    lists:foreach(
+        fun(Block) -> ?assertEqual({error, invalid_header}, run(part(Block)), Block) end,
+        [<<"a b: c\r\n\r\n">>, <<"a\"b: c\r\n\r\n">>, <<": c\r\n\r\n">>, <<"a : c\r\n\r\n">>]
+    ).
+
+header_obs_fold(_Config) ->
+    ?assertEqual({error, invalid_header}, run(part(<<"a: b\r\n c\r\n\r\n">>))),
+    ?assertEqual({error, invalid_header}, run(part(<<"a: b\r\n\tc\r\n\r\n">>))).
+
+header_value_nul(_Config) ->
+    ?assertEqual({error, invalid_header}, run(part(<<"a: b", 0, "c\r\n\r\n">>))).
+
+header_value_bare_cr(_Config) ->
+    ?assertEqual({error, invalid_header}, run(part(<<"a: b\rc\r\n\r\n">>))).
+
+bare_lf_inside_header_block(_Config) ->
+    ?assertEqual({error, bare_lf}, run(part(<<"a: b\nc: d\r\n\r\n">>))).
+
+bare_lf_ends_header_block(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\na: b\n\nvalue\r\n--bnd--\r\n">>)),
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\na: b\r\n\nvalue\r\n--bnd--\r\n">>)).
+
+bare_lf_opens_header_block(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\nvalue\r\n--bnd--">>)).
+
+%%%-----------------------------------------------------------------------------
+%%% LIMITS
+%%%-----------------------------------------------------------------------------
+
+%% The size of a block is each field line with its CRLF: 6 + 8 octets.
+max_header_size_at_limit(_Config) ->
+    ?assertMatch(
+        {ok, [{headers, [_, _]} | _]},
+        run(part(<<"a: 1\r\nbb: 22\r\n\r\n">>), #{max_header_size => 14})
+    ).
+
+max_header_size_over_limit(_Config) ->
+    ?assertEqual(
+        {error, header_too_large},
+        run(part(<<"a: 1\r\nbb: 223\r\n\r\n">>), #{max_header_size => 14})
+    ).
+
+max_header_size_counts_padding(_Config) ->
+    Body = <<"--bnd  \r\na: 1\r\n\r\nx\r\n--bnd--">>,
+    ?assertMatch({ok, [{headers, [_]} | _]}, run(Body, #{max_header_size => 8})),
+    ?assertEqual({error, header_too_large}, run(Body, #{max_header_size => 7})),
+    Spaces = binary:copy(<<" ">>, 100),
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{max_header_size => 10}),
+    ?assertEqual(
+        {error, header_too_large}, nhttp_multipart:decode(<<"--bnd", Spaces/binary>>, D0)
+    ).
+
+max_header_size_bounds_incomplete_block(_Config) ->
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{max_header_size => 10}),
+    {ok, [], D1} = nhttp_multipart:decode(<<"--bnd\r\na: 1234567">>, D0),
+    ?assertEqual({error, header_too_large}, nhttp_multipart:decode(<<"89">>, D1)),
+    {ok, D2} = nhttp_multipart:decoder(<<"bnd">>, #{max_header_size => 10}),
+    Long = binary:copy(<<"x">>, 1000),
+    ?assertEqual(
+        {error, header_too_large}, nhttp_multipart:decode(<<"--bnd\r\na: ", Long/binary>>, D2)
+    ).
+
+max_headers_count_at_limit(_Config) ->
+    ?assertMatch(
+        {ok, [{headers, [_, _]} | _]},
+        run(part(<<"a: 1\r\nb: 2\r\n\r\n">>), #{max_headers_count => 2})
+    ).
+
+max_headers_count_over_limit(_Config) ->
+    ?assertEqual(
+        {error, too_many_headers},
+        run(part(<<"a: 1\r\nb: 2\r\nc: 3\r\n\r\n">>), #{max_headers_count => 2})
+    ).
+
+max_parts_at_limit(_Config) ->
+    ?assertMatch(
+        {ok, [{headers, []}, _, end_of_part, {headers, []}, _, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd\r\n\r\ny\r\n--bnd--">>, #{max_parts => 2})
+    ).
+
+max_parts_over_limit(_Config) ->
+    ?assertEqual(
+        {error, too_many_parts},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd\r\n\r\ny\r\n--bnd\r\n\r\nz\r\n--bnd--">>, #{max_parts => 2})
+    ).
+
+max_parts_zero_parts(_Config) ->
+    ?assertEqual({ok, [done]}, run(<<"--bnd--">>, #{max_parts => 1})).
+
+%%%-----------------------------------------------------------------------------
+%%% FINISH
+%%%-----------------------------------------------------------------------------
+
+finish_in_preamble(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"only a preamble\r\n--bn">>)).
+
+finish_after_boundary(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"--bnd">>)),
+    ?assertEqual({error, truncated}, run(<<"--bnd\r">>)),
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\n">>)).
+
+finish_after_single_dash(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\n\r\nx\r\n--bnd-">>)).
+
+finish_inside_headers(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\na: 1\r\n">>)),
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\na: 1\r\n\r">>)).
+
+finish_inside_body(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\n\r\nxyz">>)),
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\n\r\nxyz\r\n--bn">>)).
+
+finish_inside_delimiter(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\n\r\nx\r\n--bnd  ">>)).
+
+finish_after_done(_Config) ->
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{}),
+    ?assertEqual({error, truncated}, nhttp_multipart:finish(D0)),
+    {ok, [done], D1} = nhttp_multipart:decode(<<"--bnd--">>, D0),
+    ?assertEqual(ok, nhttp_multipart:finish(D1)).
+
+%%%-----------------------------------------------------------------------------
+%%% VECTORS
+%%%-----------------------------------------------------------------------------
+
+vector_chrome_158_form(_Config) -> vector("chrome_158_form").
+
+vector_chrome_158_empty(_Config) -> vector("chrome_158_empty").
+
+vector_firefox_161_form(_Config) -> vector("firefox_161_form").
+
+vector_firefox_161_empty(_Config) -> vector("firefox_161_empty").
+
+vector_curl_8_23_form(_Config) -> vector("curl_8_23_form").
+
+vector_go_1_27_form(_Config) -> vector("go_1_27_form").
+
+%%%-----------------------------------------------------------------------------
+%%% BINARY COST
+%%%-----------------------------------------------------------------------------
+
+%% A 1 MiB file part in 64 KiB inputs, in a fresh process. The body slices stay
+%% alive. A binary that the process holds after a call and a garbage collection
+%% is new when the process did not hold it before the call. A body slice shares
+%% the binary of its input, and a copy does not. Each new binary is smaller
+%% than the delimiter, so the octets of a call do not grow with its input. The
+%% header events are dropped, because the lowercase name of a header is a new
+%% binary that `max_header_size` bounds.
+decode_64k_x16_allocates_below_delimiter(_Config) ->
+    Boundary = <<"----WebKitFormBoundaryoxzpgIBEWKgvlvmd">>,
+    Delimiter = <<"\r\n--", Boundary/binary>>,
+    Chunks = chunks(file_part_body(Boundary, 1 bsl 20), 1 bsl 16),
+    {Pid, Ref} = spawn_monitor(fun() -> exit({result, measure_calls(Boundary, Chunks)}) end),
+    receive
+        {'DOWN', Ref, process, Pid, {result, Calls}} ->
+            ct:pal("~p inputs, new binaries after each call: ~0p", [length(Calls), Calls]),
+            ?assertEqual(length(Chunks), length(Calls)),
+            lists:foreach(
+                fun({_Reductions, New}) ->
+                    ?assert(lists:all(fun(Size) -> Size < byte_size(Delimiter) end, New), New)
+                end,
+                Calls
+            )
+    end.
+
+%%%-----------------------------------------------------------------------------
 %%% HELPERS
 %%%-----------------------------------------------------------------------------
+
+measure_calls(Boundary, Chunks) ->
+    {ok, D0} = nhttp_multipart:decoder(Boundary, #{}),
+    measure_calls(Chunks, D0, [], []).
+
+measure_calls([], D, Live, Acc) ->
+    ok = nhttp_multipart:finish(D),
+    [_ | _] = Live,
+    lists:reverse(Acc);
+measure_calls([Chunk | Chunks], D, Live, Acc) ->
+    true = erlang:garbage_collect(),
+    Known = binary_ids(),
+    {reductions, R0} = process_info(self(), reductions),
+    {ok, Events, D1} = nhttp_multipart:decode(Chunk, D),
+    {reductions, R1} = process_info(self(), reductions),
+    Slices = [Slice || {body, Slice} <- Events],
+    true = erlang:garbage_collect(),
+    {binary, After} = process_info(self(), binary),
+    New = [Size || {Id, Size, _Refs} <- After, not lists:member(Id, Known)],
+    measure_calls(Chunks, D1, [Slices | Live], [{R1 - R0, New} | Acc]).
+
+binary_ids() ->
+    {binary, Binaries} = process_info(self(), binary),
+    [Id || {Id, _Size, _Refs} <- Binaries].
+
+file_part_body(Boundary, Size) ->
+    Data = rand:bytes_s(Size, rand:seed_s(exsss, {1, 2, 3})),
+    {Octets, _} = Data,
+    <<
+        "--",
+        Boundary/binary,
+        "\r\n",
+        "Content-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n",
+        "Content-Type: application/octet-stream\r\n\r\n",
+        Octets/binary,
+        "\r\n--",
+        Boundary/binary,
+        "--\r\n"
+    >>.
+
+chunks(<<>>, _Size) ->
+    [];
+chunks(Body, Size) when byte_size(Body) =< Size ->
+    [binary:copy(Body)];
+chunks(Body, Size) ->
+    <<Chunk:Size/binary, Rest/binary>> = Body,
+    [binary:copy(Chunk) | chunks(Rest, Size)].
+
+part(HeaderBlock) ->
+    <<"--bnd\r\n", HeaderBlock/binary, "x\r\n--bnd--">>.
+
+run(Body) ->
+    run(Body, #{}).
+
+run(Body, Limits) ->
+    run(<<"bnd">>, Body, Limits).
+
+%% The result of one input must equal the result of every split in two and of
+%% one octet at a time.
+run(Boundary, Body, Limits) ->
+    Whole = feed(Boundary, [Body], Limits),
+    lists:foreach(
+        fun(I) ->
+            <<A:I/binary, C/binary>> = Body,
+            ?assertEqual(Whole, feed(Boundary, [A, C], Limits), {split, I})
+        end,
+        lists:seq(0, byte_size(Body))
+    ),
+    ?assertEqual(Whole, feed(Boundary, [<<O>> || <<O>> <= Body], Limits), bytewise),
+    Whole.
+
+feed(Boundary, Chunks, Limits) ->
+    {ok, D0} = nhttp_multipart:decoder(Boundary, Limits),
+    feed_chunks(Chunks, D0, []).
+
+feed_chunks([], D, Acc) ->
+    case nhttp_multipart:finish(D) of
+        ok -> {ok, collapse(lists:append(lists:reverse(Acc)))};
+        {error, _} = Error -> Error
+    end;
+feed_chunks([Chunk | Chunks], D, Acc) ->
+    case nhttp_multipart:decode(Chunk, D) of
+        {ok, Events, D1} ->
+            ?assertNot(lists:member({body, <<>>}, Events)),
+            feed_chunks(Chunks, D1, [Events | Acc]);
+        {error, _} = Error ->
+            Error
+    end.
+
+collapse([{body, A}, {body, B} | Rest]) -> collapse([{body, <<A/binary, B/binary>>} | Rest]);
+collapse([Event | Rest]) -> [Event | collapse(Rest)];
+collapse([]) -> [].
+
+vector(Name) ->
+    Dir = filename:join([project_root(), "test", "fixtures", "multipart"]),
+    {ok, Terms} = file:consult(filename:join(Dir, Name ++ ".vector")),
+    {ok, Body} = file:read_file(filename:join(Dir, Name ++ ".body")),
+    {source, _} = lists:keyfind(source, 1, Terms),
+    {boundary, Boundary} = lists:keyfind(boundary, 1, Terms),
+    {events, Events} = lists:keyfind(events, 1, Terms),
+    ?assertEqual({ok, Events}, run(Boundary, Body, #{})).
+
+project_root() ->
+    find_project_root(filename:dirname(code:which(?MODULE))).
+
+find_project_root(Dir) ->
+    case filelib:is_file(filename:join(Dir, "rebar.config")) of
+        true ->
+            Dir;
+        false ->
+            case filename:dirname(Dir) of
+                Dir -> Dir;
+                Parent -> find_project_root(Parent)
+            end
+    end.
 
 boundary(ContentType) ->
     {ok, MediaType} = nhttp_media_type:parse(ContentType),
