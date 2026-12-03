@@ -17,6 +17,7 @@ This suite runs all property tests defined in:
 - nhttp_headers_props
 - nhttp_lib_props
 - nhttp_media_type_props
+- nhttp_form_data_props
 - nhttp_accept_query_props
 """.
 
@@ -45,6 +46,7 @@ all() ->
         {group, headers_props},
         {group, lib_props},
         {group, media_type_props},
+        {group, form_data_props},
         {group, accept_query_props}
     ].
 
@@ -214,6 +216,9 @@ groups() ->
         ]},
         {media_type_props, [parallel], [
             media_type_serialized_parses_to_normal_form
+        ]},
+        {form_data_props, [parallel], [
+            form_data_serialized_parses_to_normal_form
         ]},
         {accept_query_props, [parallel], [
             accept_query_encode_parse_roundtrip
@@ -724,6 +729,13 @@ lib_safe_implies_idempotent(Config) ->
 
 media_type_serialized_parses_to_normal_form(Config) ->
     run_property(nhttp_media_type_props, prop_serialized_parses_to_normal_form, Config).
+
+%%%-----------------------------------------------------------------------------
+%%% FORM-DATA PROPERTY TESTS
+%%%-----------------------------------------------------------------------------
+
+form_data_serialized_parses_to_normal_form(Config) ->
+    run_property(nhttp_form_data_props, prop_serialized_parses_to_normal_form, Config).
 
 %%%-----------------------------------------------------------------------------
 %%% ACCEPT-QUERY PROPERTY TESTS

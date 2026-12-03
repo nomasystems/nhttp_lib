@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `nhttp_multipart:boundary/1` reads the boundary of a `multipart/*` media
+  type (RFC 2046 Section 5.1.1). It refuses a missing, a repeated and an
+  invalid boundary.
+- `nhttp_form_data:parse_content_disposition/1` parses a
+  `Content-Disposition` field value (RFC 2183 Section 2).
+  `nhttp_form_data:part/1` reads the name, the filename and the content
+  type of one `multipart/form-data` part (RFC 7578). It refuses a repeated
+  `name` or `filename` parameter and ignores `filename*`.
+
 ## [2.1.1]
 
 ### Changed

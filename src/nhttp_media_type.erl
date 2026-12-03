@@ -24,6 +24,8 @@ than the OWS around a `;`.
     parse/1
 ]).
 
+-export([parse_token_parameters/1]).
+
 -export_type([
     content_type_error/0,
     media_type/0
@@ -59,16 +61,24 @@ content_type(Headers) ->
 parse(Bin) ->
     maybe
         {ok, Type, <<$/, Rest0/binary>>} ?= token(Bin),
-        {ok, Subtype, Rest1} ?= token(Rest0),
-        {ok, Params} ?= params(Rest1, []),
-        {ok, #{
-            type => nhttp_headers:lower_field_name(Type),
-            subtype => nhttp_headers:lower_field_name(Subtype),
-            params => Params
-        }}
+        {ok, Subtype, Params} ?= parse_token_parameters(Rest0),
+        {ok, #{type => nhttp_headers:lower_field_name(Type), subtype => Subtype, params => Params}}
     else
         {ok, _Type, _Rest} -> {error, invalid_media_type};
-        error -> {error, invalid_media_type}
+        error -> {error, invalid_media_type};
+        {error, invalid_token_parameters} -> {error, invalid_media_type}
+    end.
+
+-doc false.
+-spec parse_token_parameters(binary()) ->
+    {ok, binary(), [{binary(), binary()}]} | {error, invalid_token_parameters}.
+parse_token_parameters(Bin) ->
+    maybe
+        {ok, Token, Rest} ?= token(Bin),
+        {ok, Params} ?= params(Rest, []),
+        {ok, nhttp_headers:lower_field_name(Token), Params}
+    else
+        error -> {error, invalid_token_parameters}
     end.
 
 -spec content_type_value({ok, media_type()} | {error, invalid_media_type}) ->

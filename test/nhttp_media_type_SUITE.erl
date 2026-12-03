@@ -42,7 +42,11 @@ groups() ->
             trailing_whitespace_without_semicolon,
             unterminated_quoted_string,
             control_octet_in_quoted_string,
-            whitespace_around_equals
+            whitespace_around_equals,
+            brace_is_not_a_token_octet,
+            comment_is_refused,
+            quoted_value_then_parameter,
+            quoted_pair_htab
         ]},
         {content_type, [parallel], [
             content_type_present,
@@ -178,6 +182,31 @@ control_octet_in_quoted_string(_Config) ->
 whitespace_around_equals(_Config) ->
     ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a =1">>)),
     ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a= 1">>)).
+
+%% RFC 9110 `tchar` excludes `{` and `}`, which the MIME token of RFC 2045
+%% Section 5.1 allows.
+brace_is_not_a_token_octet(_Config) ->
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"te{xt/plain">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a{=1">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a=b}c">>)).
+
+%% RFC 9110 has no comment in a media type, unlike RFC 2045 Section 5.1.
+comment_is_refused(_Config) ->
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain (c)">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a=1 (c)">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a=(c)1">>)).
+
+quoted_value_then_parameter(_Config) ->
+    ?assertEqual(
+        {ok, mt(<<"text">>, <<"plain">>, [{<<"a">>, <<"x;y">>}, {<<"b">>, <<"2">>}])},
+        nhttp_media_type:parse(<<"text/plain;a=\"x;y\" \t; b=2">>)
+    ).
+
+quoted_pair_htab(_Config) ->
+    ?assertEqual(
+        {ok, mt(<<"text">>, <<"plain">>, [{<<"t">>, <<"a\tb">>}])},
+        nhttp_media_type:parse(<<"text/plain;t=\"a\\\tb\"">>)
+    ).
 
 %%%-----------------------------------------------------------------------------
 %%% CONTENT-TYPE
