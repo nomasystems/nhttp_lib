@@ -787,6 +787,49 @@ register_uni_stream(Conn, StreamId, _Type, _Rest, _Fin) ->
 %%%-----------------------------------------------------------------------------
 %% INTERNAL: HEADER DECODE / VALIDATE
 %%%-----------------------------------------------------------------------------
+-spec build_initial_headers_event(
+    role(), nhttp_lib:stream_id(), nhttp_lib:headers(), fin(), conn()
+) -> {ok, event()} | {error, h3_error()}.
+build_initial_headers_event(server, StreamId, Headers, Fin, Conn) ->
+    Request = build_request(Conn, Headers),
+    {ok, {request, StreamId, Request, Fin}};
+build_initial_headers_event(client, StreamId, Headers, Fin, _Conn) ->
+    case build_response(Headers) of
+        {ok, Response} ->
+            {ok, {response, StreamId, Response, Fin}};
+        {error, _StatusError} ->
+            {error,
+                {stream_error, StreamId, h3_message_error, <<
+                    "Malformed response: :status is not three digits in "
+                    "100-599 (RFC 9114 Section 4.1.2, Section 4.3.2)"
+                >>}}
+    end.
+
+-spec build_request(conn(), nhttp_lib:headers()) -> nhttp_lib:request().
+build_request(#h3_conn{peer = Peer}, Headers) ->
+    nhttp_msg:build_request(http3, Peer, Headers).
+
+-spec build_response(nhttp_lib:headers()) ->
+    {ok, nhttp_lib:response()} | {error, nhttp_msg:status_error()}.
+build_response(Headers) ->
+    nhttp_msg:build_response(http3, Headers).
+
+-spec check_extended_connect(
+    binary() | undefined, binary() | undefined, binary() | undefined, h3_settings()
+) -> ok | {error, binary()}.
+check_extended_connect(Method, Protocol, Authority, Settings) ->
+    case nhttp_msg:check_extended_connect(Method, Protocol, Authority, Settings) of
+        ok ->
+            ok;
+        {error, missing_authority} ->
+            {error, <<"Extended CONNECT requires :authority (RFC 9220 Section 3)">>};
+        {error, not_enabled} ->
+            {error,
+                <<":protocol received without SETTINGS_ENABLE_CONNECT_PROTOCOL=1 (RFC 9220 Section 3)">>};
+        {error, bad_method} ->
+            {error, <<":protocol pseudo-header requires :method=CONNECT (RFC 8441 Section 4)">>}
+    end.
+
 -spec clip_name(binary()) -> binary().
 clip_name(Name) when byte_size(Name) > ?H3_DIAGNOSTIC_NAME_MAX ->
     <<(binary:part(Name, 0, ?H3_DIAGNOSTIC_NAME_MAX))/binary, "...">>;
@@ -868,16 +911,6 @@ decode_trailers(
             {error, qpack_decode_error(StreamId, Reason, <<"QPACK decode error">>)}
     end.
 
--spec validate_recv_headers(conn(), nhttp_lib:headers(), boolean(), nhttp_lib:stream_id()) ->
-    ok | {error, h3_error()}.
-validate_recv_headers(
-    #h3_conn{role = Role, local_settings = Settings}, Headers, IsTrailers, StreamId
-) ->
-    case validate_headers(Role, Headers, IsTrailers, Settings) of
-        ok -> ok;
-        {error, Reason} -> {error, {stream_error, StreamId, h3_message_error, Reason}}
-    end.
-
 -spec field_octet_error
     (binary(), ok) -> ok;
     (binary(), {error, nhttp_headers:field_name_error()}) -> {error, binary()};
@@ -886,116 +919,6 @@ field_octet_error(_Name, ok) ->
     ok;
 field_octet_error(Name, {error, Reason}) ->
     {error, invalid_field_message(Reason, Name)}.
-
--spec invalid_field_message(atom(), binary()) -> binary().
-invalid_field_message(uppercase_field_name, Name) ->
-    iolist_to_binary(
-        io_lib:format(
-            "Malformed field ~p: uppercase field name "
-            "(RFC 9114 Section 4.1.2, Section 4.2)",
-            [clip_name(Name)]
-        )
-    );
-invalid_field_message(Reason, Name) ->
-    iolist_to_binary(
-        io_lib:format(
-            "Malformed field ~p: ~s (RFC 9114 Section 4.1.2)",
-            [clip_name(Name), Reason]
-        )
-    ).
-
--doc """
-Split a QPACK decode failure by severity.
-A field that breaks the RFC 9114 §4.1.2 rule is malformed, and §4.1.2 makes a
-malformed message a stream error of type H3_MESSAGE_ERROR. Every other
-failure is a decompression failure, which RFC 9204 §2.2 makes a connection
-error, because the dynamic table state no longer tracks the encoder.
-""".
--spec qpack_decode_error(nhttp_lib:stream_id(), term(), binary()) -> h3_error().
-qpack_decode_error(StreamId, {invalid_field, Reason, Name}, _Context) ->
-    {stream_error, StreamId, h3_message_error, invalid_field_message(Reason, Name)};
-qpack_decode_error(_StreamId, Reason, Context) ->
-    {connection_error, qpack_decompression_failed,
-        iolist_to_binary(io_lib:format("~s: ~p", [Context, Reason]))}.
-
--spec validate_field_octets(nhttp_lib:headers()) -> ok | {error, binary()}.
-validate_field_octets([]) ->
-    ok;
-validate_field_octets([{Name, Value} | Rest]) ->
-    maybe
-        ok ?= field_octet_error(Name, nhttp_headers:validate_field_name(Name)),
-        ok ?= field_octet_error(Name, nhttp_headers:validate_field_value(Value)),
-        validate_field_octets(Rest)
-    end.
-
--doc """
-The message level field rules of RFC 9114 §4.1.2: every field of a request, a
-response and a trailer section is read against the octet rule of §4.1.2 and
-the lowercase rule of §4.2, and the section is then read against the
-pseudo-header rules for its role.
-The QPACK layer reads the same octets when the field arrives as a literal.
-This is the message layer, where RFC 9114 §4.1.2 places the rule, and it holds
-for every field of the section whatever representation carried it.
-""".
--spec validate_headers(role(), nhttp_lib:headers(), boolean(), h3_settings()) ->
-    ok | {error, binary()}.
-validate_headers(Role, Headers, IsTrailers, Settings) ->
-    maybe
-        ok ?= validate_field_octets(Headers),
-        validate_section(Role, Headers, IsTrailers, Settings)
-    end.
-
--spec validate_section(role(), nhttp_lib:headers(), boolean(), h3_settings()) ->
-    ok | {error, binary()}.
-validate_section(_, Headers, true, _Settings) ->
-    validate_trailers(Headers);
-validate_section(server, Headers, false, Settings) ->
-    validate_request_headers(Headers, Settings);
-validate_section(client, Headers, false, _Settings) ->
-    validate_response_headers(Headers).
-
--spec build_initial_headers_event(
-    role(), nhttp_lib:stream_id(), nhttp_lib:headers(), fin(), conn()
-) -> {ok, event()} | {error, h3_error()}.
-build_initial_headers_event(server, StreamId, Headers, Fin, Conn) ->
-    Request = build_request(Conn, Headers),
-    {ok, {request, StreamId, Request, Fin}};
-build_initial_headers_event(client, StreamId, Headers, Fin, _Conn) ->
-    case build_response(Headers) of
-        {ok, Response} ->
-            {ok, {response, StreamId, Response, Fin}};
-        {error, _StatusError} ->
-            {error,
-                {stream_error, StreamId, h3_message_error, <<
-                    "Malformed response: :status is not three digits in "
-                    "100-599 (RFC 9114 Section 4.1.2, Section 4.3.2)"
-                >>}}
-    end.
-
--spec build_request(conn(), nhttp_lib:headers()) -> nhttp_lib:request().
-build_request(#h3_conn{peer = Peer}, Headers) ->
-    nhttp_msg:build_request(http3, Peer, Headers).
-
--spec build_response(nhttp_lib:headers()) ->
-    {ok, nhttp_lib:response()} | {error, nhttp_msg:status_error()}.
-build_response(Headers) ->
-    nhttp_msg:build_response(http3, Headers).
-
--spec check_extended_connect(
-    binary() | undefined, binary() | undefined, binary() | undefined, h3_settings()
-) -> ok | {error, binary()}.
-check_extended_connect(Method, Protocol, Authority, Settings) ->
-    case nhttp_msg:check_extended_connect(Method, Protocol, Authority, Settings) of
-        ok ->
-            ok;
-        {error, missing_authority} ->
-            {error, <<"Extended CONNECT requires :authority (RFC 9220 Section 3)">>};
-        {error, not_enabled} ->
-            {error,
-                <<":protocol received without SETTINGS_ENABLE_CONNECT_PROTOCOL=1 (RFC 9220 Section 3)">>};
-        {error, bad_method} ->
-            {error, <<":protocol pseudo-header requires :method=CONNECT (RFC 8441 Section 4)">>}
-    end.
 
 -spec finalise_request_headers(nhttp_msg:request_shape(), h3_settings()) ->
     ok | {error, binary()}.
@@ -1028,6 +951,37 @@ has_te([]) -> false;
 has_te([{<<"te">>, _} | _]) -> true;
 has_te([_ | Rest]) -> has_te(Rest).
 
+-spec invalid_field_message(atom(), binary()) -> binary().
+invalid_field_message(uppercase_field_name, Name) ->
+    iolist_to_binary(
+        io_lib:format(
+            "Malformed field ~p: uppercase field name "
+            "(RFC 9114 Section 4.1.2, Section 4.2)",
+            [clip_name(Name)]
+        )
+    );
+invalid_field_message(Reason, Name) ->
+    iolist_to_binary(
+        io_lib:format(
+            "Malformed field ~p: ~s (RFC 9114 Section 4.1.2)",
+            [clip_name(Name), Reason]
+        )
+    ).
+
+-doc """
+Split a QPACK decode failure by severity.
+A field that breaks the RFC 9114 §4.1.2 rule is malformed, and §4.1.2 makes a
+malformed message a stream error of type H3_MESSAGE_ERROR. Every other
+failure is a decompression failure, which RFC 9204 §2.2 makes a connection
+error, because the dynamic table state no longer tracks the encoder.
+""".
+-spec qpack_decode_error(nhttp_lib:stream_id(), term(), binary()) -> h3_error().
+qpack_decode_error(StreamId, {invalid_field, Reason, Name}, _Context) ->
+    {stream_error, StreamId, h3_message_error, invalid_field_message(Reason, Name)};
+qpack_decode_error(_StreamId, Reason, Context) ->
+    {connection_error, qpack_decompression_failed,
+        iolist_to_binary(io_lib:format("~s: ~p", [Context, Reason]))}.
+
 -spec shape_error_message(nhttp_msg:request_shape_error()) -> binary().
 shape_error_message(missing_required_pseudo) ->
     <<"Missing required pseudo-headers (RFC 9114 Section 4.3.1)">>;
@@ -1045,6 +999,43 @@ shape_error_message(forbidden_connection_header) ->
     <<"Forbidden connection-specific header">>;
 shape_error_message(multiple_host_headers) ->
     <<"Multiple Host headers">>.
+
+-spec validate_field_octets(nhttp_lib:headers()) -> ok | {error, binary()}.
+validate_field_octets([]) ->
+    ok;
+validate_field_octets([{Name, Value} | Rest]) ->
+    maybe
+        ok ?= field_octet_error(Name, nhttp_headers:validate_field_name(Name)),
+        ok ?= field_octet_error(Name, nhttp_headers:validate_field_value(Value)),
+        validate_field_octets(Rest)
+    end.
+
+-doc """
+The message level field rules of RFC 9114 §4.1.2: every field of a request, a
+response and a trailer section is read against the octet rule of §4.1.2 and
+the lowercase rule of §4.2, and the section is then read against the
+pseudo-header rules for its role.
+The QPACK layer reads the same octets when the field arrives as a literal.
+This is the message layer, where RFC 9114 §4.1.2 places the rule, and it holds
+for every field of the section whatever representation carried it.
+""".
+-spec validate_headers(role(), nhttp_lib:headers(), boolean(), h3_settings()) ->
+    ok | {error, binary()}.
+validate_headers(Role, Headers, IsTrailers, Settings) ->
+    maybe
+        ok ?= validate_field_octets(Headers),
+        validate_section(Role, Headers, IsTrailers, Settings)
+    end.
+
+-spec validate_recv_headers(conn(), nhttp_lib:headers(), boolean(), nhttp_lib:stream_id()) ->
+    ok | {error, h3_error()}.
+validate_recv_headers(
+    #h3_conn{role = Role, local_settings = Settings}, Headers, IsTrailers, StreamId
+) ->
+    case validate_headers(Role, Headers, IsTrailers, Settings) of
+        ok -> ok;
+        {error, Reason} -> {error, {stream_error, StreamId, h3_message_error, Reason}}
+    end.
 
 -spec validate_request_headers(nhttp_lib:headers(), h3_settings()) ->
     ok | {error, binary()}.
@@ -1086,6 +1077,15 @@ validate_response_headers_loop([{Name, _Value} | Rest], State) ->
                     validate_response_headers_loop(Rest, State#{phase => regular})
             end
     end.
+
+-spec validate_section(role(), nhttp_lib:headers(), boolean(), h3_settings()) ->
+    ok | {error, binary()}.
+validate_section(_, Headers, true, _Settings) ->
+    validate_trailers(Headers);
+validate_section(server, Headers, false, Settings) ->
+    validate_request_headers(Headers, Settings);
+validate_section(client, Headers, false, _Settings) ->
+    validate_response_headers(Headers).
 
 -spec validate_trailers(nhttp_lib:headers()) -> ok | {error, binary()}.
 validate_trailers(Headers) ->

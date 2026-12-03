@@ -23,11 +23,9 @@ index to an entry, and reverse from a name and value to an absolute index.
     evict/1,
     find/3,
     insert/3,
-
     insert_count/1,
     lookup/2,
     new/1,
-
     set_capacity/2
 ]).
 

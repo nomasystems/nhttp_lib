@@ -44,12 +44,9 @@ Headers = [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}],
 %%%-----------------------------------------------------------------------------
 -export_type([
     decoder/0,
-
     decoder_config/0,
     encoder/0,
-
     encoder_config/0,
-
     field_line/0
 ]).
 

@@ -96,14 +96,13 @@ a trailer section closes with `encode_trailers/1` in place of
 `encode_last_chunk/0`. The same staged pattern applies to chunked requests.
 """.
 
+-include("nhttp_ascii.hrl").
 -compile(
     {inline, [
         trim_ows/1,
         encode_version/1
     ]}
 ).
-
--include("nhttp_ascii.hrl").
 
 -on_load(init_patterns/0).
 
@@ -931,12 +930,6 @@ prepare_headers(Headers) ->
 %%%-----------------------------------------------------------------------------
 %% UTILITIES
 %%%-----------------------------------------------------------------------------
--doc "Split buffer at position, returning the remainder.".
--spec split_at(binary(), non_neg_integer()) -> binary().
-split_at(<<Bin/binary>>, Pos) ->
-    <<_:Pos/binary, Rest/binary>> = Bin,
-    Rest.
-
 -doc false.
 -spec parse_field_block(binary(), non_neg_integer(), header_limit(), header_limit()) ->
     {ok, nhttp_lib:headers()} | {error, bad_header | header_too_large | too_many_headers}.
@@ -949,6 +942,12 @@ parse_field_block(Block, Size, MaxSize, MaxCount) ->
         ->
             {error, Reason}
     end.
+
+-doc "Split buffer at position, returning the remainder.".
+-spec split_at(binary(), non_neg_integer()) -> binary().
+split_at(<<Bin/binary>>, Pos) ->
+    <<_:Pos/binary, Rest/binary>> = Bin,
+    Rest.
 
 %%%-----------------------------------------------------------------------------
 %% INTERNAL FUNCTIONS

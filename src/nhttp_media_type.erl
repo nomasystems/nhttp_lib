@@ -56,6 +56,41 @@ content_type(Headers) ->
         [_, _ | _] -> {error, invalid_content_type}
     end.
 
+-spec content_type_value({ok, media_type()} | {error, invalid_media_type}) ->
+    {ok, media_type()} | {error, invalid_content_type}.
+content_type_value({ok, MediaType}) -> {ok, MediaType};
+content_type_value({error, invalid_media_type}) -> {error, invalid_content_type}.
+
+-spec param(binary(), [{binary(), binary()}]) -> {ok, [{binary(), binary()}]} | error.
+param(<<>>, Acc) ->
+    {ok, lists:reverse(Acc)};
+param(<<$;, _/binary>> = Bin, Acc) ->
+    params(Bin, Acc);
+param(Bin, Acc) ->
+    maybe
+        {ok, Name, <<$=, Rest0/binary>>} ?= token(Bin),
+        {ok, Value, Rest1} ?= param_value(Rest0),
+        params(Rest1, [{nhttp_headers:lower_field_name(Name), Value} | Acc])
+    else
+        {ok, _Name, _Rest} -> error;
+        error -> error
+    end.
+
+-spec param_value(binary()) -> {ok, binary(), binary()} | error.
+param_value(<<$", Rest/binary>>) ->
+    quoted(Rest, <<>>);
+param_value(Bin) ->
+    token(Bin).
+
+-spec params(binary(), [{binary(), binary()}]) -> {ok, [{binary(), binary()}]} | error.
+params(<<>>, Acc) ->
+    {ok, lists:reverse(Acc)};
+params(Bin, Acc) ->
+    case skip_ows(Bin) of
+        <<$;, Rest/binary>> -> param(skip_ows(Rest), Acc);
+        _ -> error
+    end.
+
 -doc "Parse a media type into its normal form.".
 -spec parse(binary()) -> {ok, media_type()} | {error, invalid_media_type}.
 parse(Bin) ->
@@ -81,41 +116,6 @@ parse_token_parameters(Bin) ->
         error -> {error, invalid_token_parameters}
     end.
 
--spec content_type_value({ok, media_type()} | {error, invalid_media_type}) ->
-    {ok, media_type()} | {error, invalid_content_type}.
-content_type_value({ok, MediaType}) -> {ok, MediaType};
-content_type_value({error, invalid_media_type}) -> {error, invalid_content_type}.
-
--spec params(binary(), [{binary(), binary()}]) -> {ok, [{binary(), binary()}]} | error.
-params(<<>>, Acc) ->
-    {ok, lists:reverse(Acc)};
-params(Bin, Acc) ->
-    case skip_ows(Bin) of
-        <<$;, Rest/binary>> -> param(skip_ows(Rest), Acc);
-        _ -> error
-    end.
-
--spec param(binary(), [{binary(), binary()}]) -> {ok, [{binary(), binary()}]} | error.
-param(<<>>, Acc) ->
-    {ok, lists:reverse(Acc)};
-param(<<$;, _/binary>> = Bin, Acc) ->
-    params(Bin, Acc);
-param(Bin, Acc) ->
-    maybe
-        {ok, Name, <<$=, Rest0/binary>>} ?= token(Bin),
-        {ok, Value, Rest1} ?= param_value(Rest0),
-        params(Rest1, [{nhttp_headers:lower_field_name(Name), Value} | Acc])
-    else
-        {ok, _Name, _Rest} -> error;
-        error -> error
-    end.
-
--spec param_value(binary()) -> {ok, binary(), binary()} | error.
-param_value(<<$", Rest/binary>>) ->
-    quoted(Rest, <<>>);
-param_value(Bin) ->
-    token(Bin).
-
 -spec quoted(binary(), binary()) -> {ok, binary(), binary()} | error.
 quoted(<<$", Rest/binary>>, Acc) ->
     {ok, Acc, Rest};
@@ -127,6 +127,11 @@ quoted(<<C, Rest/binary>>, Acc) when C =:= $\t; C >= 16#20, C =/= 16#7F ->
     quoted(Rest, <<Acc/binary, C>>);
 quoted(_Bin, _Acc) ->
     error.
+
+-spec skip_ows(binary()) -> binary().
+skip_ows(<<$\s, Rest/binary>>) -> skip_ows(Rest);
+skip_ows(<<$\t, Rest/binary>>) -> skip_ows(Rest);
+skip_ows(Bin) -> Bin.
 
 -spec token(binary()) -> {ok, binary(), binary()} | error.
 token(Bin) ->
@@ -142,8 +147,3 @@ token(_Bin, {0, 1}) ->
 token(Bin, {Len, 1}) ->
     <<Token:Len/binary, Rest/binary>> = Bin,
     {ok, Token, Rest}.
-
--spec skip_ows(binary()) -> binary().
-skip_ows(<<$\s, Rest/binary>>) -> skip_ows(Rest);
-skip_ows(<<$\t, Rest/binary>>) -> skip_ows(Rest);
-skip_ows(Bin) -> Bin.

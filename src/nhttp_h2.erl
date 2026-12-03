@@ -737,92 +737,6 @@ stream_send_window(#h2_conn{streams = Streams}, StreamId) ->
 %%%-----------------------------------------------------------------------------
 %% INTERNAL FUNCTIONS
 %%%-----------------------------------------------------------------------------
--spec check_continuation_allowance(conn(), pos_integer()) -> ok | {error, too_many_continuations}.
-check_continuation_allowance(#h2_conn{local_settings = Settings}, Count) ->
-    Max =
-        case maps:find(max_continuation_frames, Settings) of
-            {ok, Configured} -> Configured;
-            error -> derived_continuation_bound(Settings)
-        end,
-    case Max of
-        infinity -> ok;
-        _ when Count =< Max -> ok;
-        _ -> {error, too_many_continuations}
-    end.
-
--spec check_header_block_size(conn(), non_neg_integer()) -> ok | {error, exceeded}.
-check_header_block_size(#h2_conn{local_settings = Settings}, Size) ->
-    case maps:get(max_header_list_size, Settings, infinity) of
-        infinity -> ok;
-        Max when Size =< Max -> ok;
-        _ -> {error, exceeded}
-    end.
-
--spec check_reset_allowance(conn(), non_neg_integer()) -> ok | {error, exceeded}.
-check_reset_allowance(#h2_conn{local_settings = Settings, peer_streams_opened = Opened}, Resets) ->
-    case maps:get(max_reset_streams, Settings, infinity) of
-        infinity -> ok;
-        Allowance when Resets > Allowance + (Opened div 2) -> {error, exceeded};
-        _ -> ok
-    end.
-
--spec check_stream_concurrency(conn()) -> ok | {error, at_limit}.
-check_stream_concurrency(#h2_conn{
-    active_stream_count = Count,
-    local_settings = Settings
-}) ->
-    MaxStreams = maps:get(max_concurrent_streams, Settings, ?H2_DEFAULT_MAX_CONCURRENT_STREAMS),
-    case MaxStreams of
-        infinity -> ok;
-        Max when Count >= Max -> {error, at_limit};
-        _ -> ok
-    end.
-
--spec close_stream(conn(), nhttp_lib:stream_id()) -> conn().
-close_stream(Conn, StreamId) ->
-    purge_pending(remove_stream(Conn, StreamId), StreamId).
-
--spec remove_stream(conn(), nhttp_lib:stream_id()) -> conn().
-remove_stream(#h2_conn{streams = Streams, active_stream_count = Count} = Conn, StreamId) ->
-    case maps:get(StreamId, Streams, undefined) of
-        undefined ->
-            Conn;
-        #h2_stream{state = closed} ->
-            Conn#h2_conn{streams = maps:remove(StreamId, Streams)};
-        #h2_stream{state = OldState} ->
-            NewCount =
-                case is_active_state(OldState) of
-                    true -> max(0, Count - 1);
-                    false -> Count
-                end,
-            Conn#h2_conn{
-                streams = maps:remove(StreamId, Streams),
-                active_stream_count = NewCount
-            }
-    end.
-
--spec reset_locally(conn(), nhttp_lib:stream_id()) -> conn().
-reset_locally(#h2_conn{local_resets = Set, local_reset_order = Order} = Conn, StreamId) ->
-    {Set1, Order1} = evict_oldest_reset(Set, Order),
-    close_stream(
-        Conn#h2_conn{
-            local_resets = gb_sets:add(StreamId, Set1),
-            local_reset_order = queue:in(StreamId, Order1)
-        },
-        StreamId
-    ).
-
--spec evict_oldest_reset(gb_sets:set(nhttp_lib:stream_id()), queue:queue(nhttp_lib:stream_id())) ->
-    {gb_sets:set(nhttp_lib:stream_id()), queue:queue(nhttp_lib:stream_id())}.
-evict_oldest_reset(Set, Order) ->
-    case gb_sets:size(Set) >= ?H2_LOCAL_RESET_MEMORY of
-        true ->
-            {{value, Oldest}, Order1} = queue:out(Order),
-            {gb_sets:delete(Oldest, Set), Order1};
-        false ->
-            {Set, Order}
-    end.
-
 -spec absent_stream(conn(), nhttp_lib:stream_id()) -> absent_stream().
 absent_stream(#h2_conn{local_resets = Resets} = Conn, StreamId) ->
     case gb_sets:is_member(StreamId, Resets) of
@@ -830,87 +744,70 @@ absent_stream(#h2_conn{local_resets = Resets} = Conn, StreamId) ->
         false -> closed_or_idle(Conn, StreamId)
     end.
 
--spec closed_or_idle(conn(), nhttp_lib:stream_id()) -> closed | idle.
-closed_or_idle(#h2_conn{role = client, next_stream_id = NextId}, StreamId) when
-    StreamId band 1 =:= 1, StreamId < NextId
-->
-    closed;
-closed_or_idle(#h2_conn{role = server, last_peer_stream_id = LastPeer}, StreamId) when
-    StreamId band 1 =:= 1, StreamId =< LastPeer
-->
-    closed;
-closed_or_idle(_Conn, _StreamId) ->
-    idle.
+-spec adjust_stream_windows(#{nhttp_lib:stream_id() => #h2_stream{}}, integer()) ->
+    {ok, #{nhttp_lib:stream_id() => #h2_stream{}}} | {error, nhttp_h2_frame:decode_error()}.
+adjust_stream_windows(Streams, 0) ->
+    {ok, Streams};
+adjust_stream_windows(Streams, Delta) ->
+    adjust_stream_windows(maps:next(maps:iterator(Streams)), Delta, Streams).
 
--spec continuation_flood_error() -> {error, nhttp_h2_frame:decode_error()}.
-continuation_flood_error() ->
-    {error,
-        {connection_error, enhance_your_calm, <<
-            "CONTINUATION frames for one field section exceed "
-            "SETTINGS_MAX_CONTINUATION_FRAMES (RFC 9113 Section 10.5)"
-        >>}}.
+-spec adjust_stream_windows(
+    {nhttp_lib:stream_id(), #h2_stream{}, maps:iterator(nhttp_lib:stream_id(), #h2_stream{})}
+    | none,
+    integer(),
+    #{nhttp_lib:stream_id() => #h2_stream{}}
+) -> {ok, #{nhttp_lib:stream_id() => #h2_stream{}}} | {error, nhttp_h2_frame:decode_error()}.
+adjust_stream_windows(none, _Delta, Streams) ->
+    {ok, Streams};
+adjust_stream_windows({StreamId, #h2_stream{send_window = Window} = Stream, Iter}, Delta, Streams) ->
+    NewWindow = Window + Delta,
+    case NewWindow > ?H2_MAX_WINDOW_SIZE of
+        true ->
+            {error,
+                {connection_error, flow_control_error,
+                    <<"Stream window overflow on SETTINGS_INITIAL_WINDOW_SIZE (RFC 9113 Section 6.9.2)">>}};
+        false ->
+            NewStream = Stream#h2_stream{send_window = NewWindow},
+            adjust_stream_windows(maps:next(Iter), Delta, Streams#{StreamId := NewStream})
+    end.
 
--spec decode_and_emit_headers(conn(), nhttp_lib:stream_id(), fin(), binary()) -> frame_result().
-decode_and_emit_headers(
-    #h2_conn{hpack_dec = HpackDec, streams = Streams} = Conn, StreamId, EndStream, HeaderBlock
+-spec append_data(iodata(), iodata()) -> iodata().
+append_data(Held, Data) when is_binary(Held) ->
+    [Held, Data];
+append_data(Held, Data) ->
+    Held ++ [Data].
+
+-spec append_offer(
+    conn(), nhttp_lib:stream_id(), #pending{}, iodata(), non_neg_integer(), fin()
+) -> send_result().
+append_offer(Conn, _StreamId, _Entry, _Data, 0, nofin) ->
+    {ok, Conn, []};
+append_offer(
+    #h2_conn{send_q = #send_q{pending = Pending} = SendQ} = Conn,
+    StreamId,
+    #pending{size = Size} = Entry,
+    _Data,
+    0,
+    fin
 ) ->
-    case absent_stream(Conn, StreamId) of
-        reset_locally ->
-            decode_and_drop(Conn, StreamId, HeaderBlock);
-        _ when is_map_key(StreamId, Streams) ->
-            decode_headers_internal(Conn, StreamId, EndStream, HeaderBlock);
-        _ ->
-            maybe
-                ok ?= validate_peer_stream_id(Conn, StreamId),
-                ok ?= check_stream_concurrency(Conn),
-                decode_headers_internal(Conn, StreamId, EndStream, HeaderBlock)
-            else
-                {error, at_limit} ->
-                    refuse_stream(Conn, StreamId, HeaderBlock);
-                {error, {connection_error, _ErrorCode, _Reason}} = Error ->
-                    _ = nhttp_hpack:decode(HeaderBlock, HpackDec, hpack_decode_opts(Conn)),
-                    Error
-            end
-    end.
-
--spec refuse_stream(conn(), nhttp_lib:stream_id(), binary()) -> frame_result().
-refuse_stream(Conn, StreamId, HeaderBlock) ->
+    NewSendQ = SendQ#send_q{pending = Pending#{StreamId := Entry#pending{fin = fin}}},
+    {queued, Conn#h2_conn{send_q = NewSendQ}, [], Size};
+append_offer(
+    #h2_conn{send_q = #send_q{pending = Pending, bytes = Bytes} = SendQ} = Conn,
+    StreamId,
+    #pending{data = Held, size = Size} = Entry,
+    Data,
+    DataSize,
+    EndStream
+) ->
     maybe
-        {ok, Dropped} ?= drop_header_block(Conn, StreamId, HeaderBlock),
-        {ok, RstFrame} = nhttp_h2_frame:rst_stream(StreamId, refused_stream),
-        Refused = reset_locally(Dropped#h2_conn{last_peer_stream_id = StreamId}, StreamId),
-        {ok, Refused, [{stream_refused, StreamId}], RstFrame}
-    end.
-
--spec decode_and_drop(conn(), nhttp_lib:stream_id(), binary()) -> frame_result().
-decode_and_drop(Conn, StreamId, HeaderBlock) ->
-    maybe
-        {ok, Dropped} ?= drop_header_block(Conn, StreamId, HeaderBlock),
-        {ok, Dropped, [], []}
-    end.
-
--spec drop_header_block(conn(), nhttp_lib:stream_id(), binary()) ->
-    {ok, conn()} | {error, nhttp_h2_frame:decode_error()}.
-drop_header_block(#h2_conn{hpack_dec = HpackDec} = Conn, StreamId, HeaderBlock) ->
-    case nhttp_hpack:decode(HeaderBlock, HpackDec, hpack_decode_opts(Conn)) of
-        {ok, _Headers, NewHpackDec} ->
-            {ok, remove_stream(Conn#h2_conn{hpack_dec = NewHpackDec}, StreamId)};
-        {invalid_field, _Reason, NewHpackDec} ->
-            {ok, remove_stream(Conn#h2_conn{hpack_dec = NewHpackDec}, StreamId)};
-        {error, HpackError} ->
-            hpack_decode_error(HpackError)
-    end.
-
--spec decode_headers_internal(conn(), nhttp_lib:stream_id(), fin(), binary()) -> frame_result().
-decode_headers_internal(#h2_conn{hpack_dec = HpackDec} = Conn, StreamId, EndStream, HeaderBlock) ->
-    case nhttp_hpack:decode(HeaderBlock, HpackDec, hpack_decode_opts(Conn)) of
-        {ok, Headers, NewHpackDec} ->
-            apply_headers(Conn, StreamId, EndStream, Headers, NewHpackDec);
-        {invalid_field, Reason, NewHpackDec} ->
-            {stream_error, field_block_read(Conn, StreamId, NewHpackDec), StreamId, protocol_error,
-                invalid_field_reason(Reason)};
-        {error, HpackError} ->
-            hpack_decode_error(HpackError)
+        ok ?= check_send_buffer(Conn, DataSize, same_entry),
+        NewSize = Size + DataSize,
+        NewEntry = Entry#pending{
+            data = append_data(Held, Data), size = NewSize, fin = EndStream
+        },
+        NewSendQ = SendQ#send_q{pending = Pending#{StreamId := NewEntry}, bytes = Bytes + DataSize},
+        {queued, Conn#h2_conn{send_q = NewSendQ}, [], NewSize}
     end.
 
 -spec apply_headers(
@@ -966,43 +863,183 @@ apply_headers(
             Error
     end.
 
--doc "Keep the HPACK state and open the stream (RFC 9113 Section 4.3, Section 5.1).".
--spec field_block_read(conn(), nhttp_lib:stream_id(), nhttp_hpack:state()) -> conn().
-field_block_read(#h2_conn{last_peer_stream_id = LastPeer} = Conn, StreamId, NewHpackDec) ->
-    Conn#h2_conn{hpack_dec = NewHpackDec, last_peer_stream_id = max(LastPeer, StreamId)}.
+-spec build_headers_event(
+    role(), boolean(), nhttp_lib:stream_id(), nhttp_lib:headers(), fin(), conn()
+) ->
+    {ok, [event()]} | {error, nhttp_h2_frame:decode_error()}.
+build_headers_event(_, true, StreamId, Headers, _Fin, _Conn) ->
+    {ok, [{trailers, StreamId, Headers}]};
+build_headers_event(server, false, StreamId, Headers, Fin, Conn) ->
+    Request = build_request(Conn, Headers),
+    {ok, [{request, StreamId, Request, Fin}]};
+build_headers_event(client, false, StreamId, Headers, Fin, _Conn) ->
+    case build_response(Headers) of
+        {ok, Response} ->
+            {ok, [{response, StreamId, Response, Fin}]};
+        {error, _StatusError} ->
+            {error,
+                {stream_error, StreamId, protocol_error, <<
+                    "Malformed response: :status is not three digits in 100-599 "
+                    "(RFC 9113 Section 8.1.1, Section 8.3.2)"
+                >>}}
+    end.
 
--spec hpack_decode_error(nhttp_hpack:decode_error()) -> {error, nhttp_h2_frame:decode_error()}.
-hpack_decode_error(header_list_too_large) ->
+-spec build_request(conn(), nhttp_lib:headers()) -> nhttp_lib:request().
+build_request(#h2_conn{peer = Peer}, Headers) ->
+    nhttp_msg:build_request(http2, Peer, Headers).
+
+-spec build_response(nhttp_lib:headers()) ->
+    {ok, nhttp_lib:response()} | {error, nhttp_msg:status_error()}.
+build_response(Headers) ->
+    nhttp_msg:build_response(http2, Headers).
+
+-spec check_continuation_allowance(conn(), pos_integer()) -> ok | {error, too_many_continuations}.
+check_continuation_allowance(#h2_conn{local_settings = Settings}, Count) ->
+    Max =
+        case maps:find(max_continuation_frames, Settings) of
+            {ok, Configured} -> Configured;
+            error -> derived_continuation_bound(Settings)
+        end,
+    case Max of
+        infinity -> ok;
+        _ when Count =< Max -> ok;
+        _ -> {error, too_many_continuations}
+    end.
+
+-spec check_extended_connect(
+    binary() | undefined, binary() | undefined, binary() | undefined, settings()
+) -> ok | {error, protocol_error}.
+check_extended_connect(Method, Protocol, Authority, Settings) ->
+    case nhttp_msg:check_extended_connect(Method, Protocol, Authority, Settings) of
+        ok -> ok;
+        {error, _} -> {error, protocol_error}
+    end.
+
+-spec check_header_block_size(conn(), non_neg_integer()) -> ok | {error, exceeded}.
+check_header_block_size(#h2_conn{local_settings = Settings}, Size) ->
+    case maps:get(max_header_list_size, Settings, infinity) of
+        infinity -> ok;
+        Max when Size =< Max -> ok;
+        _ -> {error, exceeded}
+    end.
+
+-spec check_reset_allowance(conn(), non_neg_integer()) -> ok | {error, exceeded}.
+check_reset_allowance(#h2_conn{local_settings = Settings, peer_streams_opened = Opened}, Resets) ->
+    case maps:get(max_reset_streams, Settings, infinity) of
+        infinity -> ok;
+        Allowance when Resets > Allowance + (Opened div 2) -> {error, exceeded};
+        _ -> ok
+    end.
+
+-spec check_send_buffer(conn(), non_neg_integer(), new_entry | same_entry) ->
+    ok | {error, send_buffer_full}.
+check_send_buffer(#h2_conn{send_q = SendQ, max_send_buffer = MaxBytes} = Conn, Size, Entry) ->
+    {Bytes, Count} =
+        case SendQ of
+            undefined -> {0, 0};
+            #send_q{bytes = Held, pending = Pending} -> {Held, map_size(Pending)}
+        end,
+    case within_bound(Bytes + Size, MaxBytes) of
+        false ->
+            {error, send_buffer_full};
+        true when Entry =:= same_entry ->
+            ok;
+        true ->
+            case within_bound(Count + 1, queued_streams_bound(Conn)) of
+                true -> ok;
+                false -> {error, send_buffer_full}
+            end
+    end.
+
+-spec check_stream_concurrency(conn()) -> ok | {error, at_limit}.
+check_stream_concurrency(#h2_conn{
+    active_stream_count = Count,
+    local_settings = Settings
+}) ->
+    MaxStreams = maps:get(max_concurrent_streams, Settings, ?H2_DEFAULT_MAX_CONCURRENT_STREAMS),
+    case MaxStreams of
+        infinity -> ok;
+        Max when Count >= Max -> {error, at_limit};
+        _ -> ok
+    end.
+
+-spec close_stream(conn(), nhttp_lib:stream_id()) -> conn().
+close_stream(Conn, StreamId) ->
+    purge_pending(remove_stream(Conn, StreamId), StreamId).
+
+-spec closed_or_idle(conn(), nhttp_lib:stream_id()) -> closed | idle.
+closed_or_idle(#h2_conn{role = client, next_stream_id = NextId}, StreamId) when
+    StreamId band 1 =:= 1, StreamId < NextId
+->
+    closed;
+closed_or_idle(#h2_conn{role = server, last_peer_stream_id = LastPeer}, StreamId) when
+    StreamId band 1 =:= 1, StreamId =< LastPeer
+->
+    closed;
+closed_or_idle(_Conn, _StreamId) ->
+    idle.
+
+-spec continuation_flood_error() -> {error, nhttp_h2_frame:decode_error()}.
+continuation_flood_error() ->
     {error,
         {connection_error, enhance_your_calm, <<
-            "Decoded header list exceeds SETTINGS_MAX_HEADER_LIST_SIZE "
-            "(RFC 9113 Section 10.5.1)"
-        >>}};
-hpack_decode_error(HpackError) ->
-    {error,
-        {connection_error, compression_error,
-            iolist_to_binary(io_lib:format("HPACK decode error: ~p", [HpackError]))}}.
+            "CONTINUATION frames for one field section exceed "
+            "SETTINGS_MAX_CONTINUATION_FRAMES (RFC 9113 Section 10.5)"
+        >>}}.
 
--spec validate_recv_headers(stream_state(), nhttp_lib:stream_id()) ->
-    ok | {error, nhttp_h2_frame:decode_error()}.
-validate_recv_headers(half_closed_remote, StreamId) ->
-    {error,
-        {stream_error, StreamId, stream_closed,
-            <<"HEADERS on half-closed (remote) stream (RFC 9113 Section 5.1)">>}};
-validate_recv_headers(closed, _StreamId) ->
-    {error,
-        {connection_error, stream_closed, <<"HEADERS on closed stream (RFC 9113 Section 5.1)">>}};
-validate_recv_headers(_State, _StreamId) ->
-    ok.
+-spec credit_padding(conn(), nhttp_lib:stream_id(), fin(), non_neg_integer()) ->
+    {conn(), iodata()}.
+credit_padding(Conn, _StreamId, _EndStream, 0) ->
+    {Conn, []};
+credit_padding(Conn, _StreamId, fin, Padding) ->
+    {ok, Conn1, ConnCredit} = send_window_update(Conn, connection, Padding),
+    {Conn1, ConnCredit};
+credit_padding(Conn, StreamId, nofin, Padding) ->
+    {ok, Conn1, ConnCredit} = send_window_update(Conn, connection, Padding),
+    {ok, Conn2, StreamCredit} = send_window_update(Conn1, StreamId, Padding),
+    {Conn2, [ConnCredit, StreamCredit]}.
 
--spec validate_header_sequence(boolean(), fin(), nhttp_lib:stream_id()) ->
-    ok | {error, nhttp_h2_frame:decode_error()}.
-validate_header_sequence(true, nofin, StreamId) ->
-    {error,
-        {stream_error, StreamId, protocol_error,
-            <<"Second HEADERS without END_STREAM (RFC 9113 Section 8.1)">>}};
-validate_header_sequence(_IsTrailers, _EndStream, _StreamId) ->
-    ok.
+-spec decode_and_drop(conn(), nhttp_lib:stream_id(), binary()) -> frame_result().
+decode_and_drop(Conn, StreamId, HeaderBlock) ->
+    maybe
+        {ok, Dropped} ?= drop_header_block(Conn, StreamId, HeaderBlock),
+        {ok, Dropped, [], []}
+    end.
+
+-spec decode_and_emit_headers(conn(), nhttp_lib:stream_id(), fin(), binary()) -> frame_result().
+decode_and_emit_headers(
+    #h2_conn{hpack_dec = HpackDec, streams = Streams} = Conn, StreamId, EndStream, HeaderBlock
+) ->
+    case absent_stream(Conn, StreamId) of
+        reset_locally ->
+            decode_and_drop(Conn, StreamId, HeaderBlock);
+        _ when is_map_key(StreamId, Streams) ->
+            decode_headers_internal(Conn, StreamId, EndStream, HeaderBlock);
+        _ ->
+            maybe
+                ok ?= validate_peer_stream_id(Conn, StreamId),
+                ok ?= check_stream_concurrency(Conn),
+                decode_headers_internal(Conn, StreamId, EndStream, HeaderBlock)
+            else
+                {error, at_limit} ->
+                    refuse_stream(Conn, StreamId, HeaderBlock);
+                {error, {connection_error, _ErrorCode, _Reason}} = Error ->
+                    _ = nhttp_hpack:decode(HeaderBlock, HpackDec, hpack_decode_opts(Conn)),
+                    Error
+            end
+    end.
+
+-spec decode_headers_internal(conn(), nhttp_lib:stream_id(), fin(), binary()) -> frame_result().
+decode_headers_internal(#h2_conn{hpack_dec = HpackDec} = Conn, StreamId, EndStream, HeaderBlock) ->
+    case nhttp_hpack:decode(HeaderBlock, HpackDec, hpack_decode_opts(Conn)) of
+        {ok, Headers, NewHpackDec} ->
+            apply_headers(Conn, StreamId, EndStream, Headers, NewHpackDec);
+        {invalid_field, Reason, NewHpackDec} ->
+            {stream_error, field_block_read(Conn, StreamId, NewHpackDec), StreamId, protocol_error,
+                invalid_field_reason(Reason)};
+        {error, HpackError} ->
+            hpack_decode_error(HpackError)
+    end.
 
 -spec default_settings() -> settings().
 default_settings() ->
@@ -1023,6 +1060,20 @@ derived_continuation_bound(Settings) ->
             MaxFrame = maps:get(max_frame_size, Settings, ?H2_INITIAL_MAX_FRAME_SIZE),
             (MaxList + MaxFrame - 1) div MaxFrame + ?H2_CONTINUATION_HEADROOM
     end.
+
+-spec discard_data(conn(), non_neg_integer()) ->
+    {ok, conn(), [event()], iodata()} | {error, nhttp_h2_frame:decode_error()}.
+discard_data(#h2_conn{recv_window = Window}, FlowLength) when FlowLength > Window ->
+    {error,
+        {connection_error, flow_control_error,
+            <<"DATA exceeds connection flow-control window (RFC 9113 Section 6.9)">>}};
+discard_data(Conn, 0) ->
+    {ok, Conn, [], []};
+discard_data(#h2_conn{recv_window = Window} = Conn, FlowLength) ->
+    {ok, Credited, Credit} = send_window_update(
+        Conn#h2_conn{recv_window = Window - FlowLength}, connection, FlowLength
+    ),
+    {ok, Credited, [], Credit}.
 
 -spec do_send_data(conn(), nhttp_lib:stream_id(), iodata(), fin()) -> send_result().
 do_send_data(#h2_conn{send_q = undefined, streams = Streams} = Conn, StreamId, Data, EndStream) ->
@@ -1068,6 +1119,74 @@ do_send_data(
             hold_data(Conn, Stream, Data, EndStream, EffectiveWindow, Frames)
     end.
 
+-spec do_send_headers(conn(), nhttp_lib:stream_id(), nhttp_lib:headers(), fin()) ->
+    {ok, conn(), iodata()}.
+do_send_headers(
+    #h2_conn{hpack_enc = HpackEnc, streams = Streams, peer_settings = PeerSettings} = Conn,
+    StreamId,
+    Headers,
+    EndStream
+) ->
+    {ok, HeaderBlock, NewHpackEnc} = nhttp_hpack:encode(Headers, HpackEnc),
+    MaxFrameSize = maps:get(max_frame_size, PeerSettings, ?H2_INITIAL_MAX_FRAME_SIZE),
+    {ok, Frame} = nhttp_h2_frame:headers_with_continuation(
+        StreamId, EndStream, HeaderBlock, MaxFrameSize
+    ),
+    Stream = get_or_create_stream(Conn, StreamId),
+    OldState = Stream#h2_stream.state,
+    NewState = transition_on_send_headers(OldState, EndStream),
+    NewStream = Stream#h2_stream{state = NewState},
+    ActiveCount = Conn#h2_conn.active_stream_count,
+    NewActiveCount = update_active_count_on_transition(OldState, NewState, ActiveCount),
+    NewConn = Conn#h2_conn{
+        hpack_enc = NewHpackEnc,
+        streams = store_or_remove_stream(Streams, StreamId, NewStream),
+        active_stream_count = NewActiveCount
+    },
+    {ok, NewConn, Frame}.
+
+-spec drain_send_q(conn()) -> {conn(), iodata(), [event()]}.
+drain_send_q(#h2_conn{send_window = ConnWindow} = Conn) when ConnWindow =< 0 ->
+    {Conn, [], []};
+drain_send_q(#h2_conn{send_q = #send_q{order = Order}, peer_settings = PeerSettings} = Conn) ->
+    MaxFrameSize = maps:get(max_frame_size, PeerSettings, ?H2_INITIAL_MAX_FRAME_SIZE),
+    round_robin(Conn, MaxFrameSize, Order, queue:new(), queue:new(), [], #{}).
+
+-spec drain_turn(conn(), pos_integer(), nhttp_lib:stream_id()) ->
+    {skip, conn()}
+    | blocked
+    | {sent, conn(), iodata(), non_neg_integer(), fin(), non_neg_integer()}.
+drain_turn(
+    #h2_conn{send_q = #send_q{pending = Pending}, streams = Streams, send_window = ConnWindow} =
+        Conn,
+    MaxFrameSize,
+    StreamId
+) ->
+    case Pending of
+        #{StreamId := #pending{data = Data, size = Size, fin = Fin}} ->
+            case stream_open_until_queued_fin_leaves(Streams, StreamId) of
+                {ok, #h2_stream{send_window = StreamWindow} = Stream} ->
+                    Quantum = min(min(StreamWindow, ConnWindow), MaxFrameSize),
+                    emit_pending(Conn, Stream, Data, Size, Fin, Quantum);
+                closed_by_peer ->
+                    {skip, remove_pending(Conn, StreamId)}
+            end;
+        #{} ->
+            {skip, Conn}
+    end.
+
+-spec drop_header_block(conn(), nhttp_lib:stream_id(), binary()) ->
+    {ok, conn()} | {error, nhttp_h2_frame:decode_error()}.
+drop_header_block(#h2_conn{hpack_dec = HpackDec} = Conn, StreamId, HeaderBlock) ->
+    case nhttp_hpack:decode(HeaderBlock, HpackDec, hpack_decode_opts(Conn)) of
+        {ok, _Headers, NewHpackDec} ->
+            {ok, remove_stream(Conn#h2_conn{hpack_dec = NewHpackDec}, StreamId)};
+        {invalid_field, _Reason, NewHpackDec} ->
+            {ok, remove_stream(Conn#h2_conn{hpack_dec = NewHpackDec}, StreamId)};
+        {error, HpackError} ->
+            hpack_decode_error(HpackError)
+    end.
+
 -spec emit_data(conn(), #h2_stream{}, iodata(), non_neg_integer(), fin(), [iodata()]) ->
     {ok, conn(), iodata()}.
 emit_data(
@@ -1092,6 +1211,134 @@ emit_data(
         active_stream_count = NewActiveCount
     },
     {ok, NewConn, frames(Frame, Frames)}.
+
+-spec emit_pending(conn(), #h2_stream{}, iodata(), pos_integer(), fin(), integer()) ->
+    blocked | {sent, conn(), iodata(), non_neg_integer(), fin(), non_neg_integer()}.
+emit_pending(_Conn, _Stream, _Data, _Size, _Fin, Quantum) when Quantum =< 0 ->
+    blocked;
+emit_pending(Conn, #h2_stream{id = StreamId} = Stream, Data, Size, Fin, Quantum) when
+    Size =< Quantum
+->
+    {ok, NewConn, Frame} = emit_data(Conn, Stream, Data, Size, Fin, []),
+    {sent, remove_pending(NewConn, StreamId), Frame, Size, Fin, 0};
+emit_pending(
+    #h2_conn{send_q = #send_q{pending = Pending, bytes = Bytes} = SendQ} = Conn,
+    #h2_stream{id = StreamId} = Stream,
+    Data,
+    Size,
+    Fin,
+    Quantum
+) ->
+    {Taken, Rest} = take(Data, Quantum, []),
+    {ok, NewConn, Frame} = emit_data(Conn, Stream, Taken, Quantum, nofin, []),
+    Left = Size - Quantum,
+    Entry = #pending{data = retain(Rest), size = Left, fin = Fin},
+    NewSendQ = SendQ#send_q{pending = Pending#{StreamId := Entry}, bytes = Bytes - Quantum},
+    {sent, NewConn#h2_conn{send_q = NewSendQ}, Frame, Quantum, nofin, Left}.
+
+-spec enqueue_once(nhttp_lib:stream_id(), queue:queue(nhttp_lib:stream_id())) ->
+    queue:queue(nhttp_lib:stream_id()).
+enqueue_once(StreamId, Order) ->
+    case queue:member(StreamId, Order) of
+        true -> Order;
+        false -> queue:in(StreamId, Order)
+    end.
+
+-spec evict_oldest_reset(gb_sets:set(nhttp_lib:stream_id()), queue:queue(nhttp_lib:stream_id())) ->
+    {gb_sets:set(nhttp_lib:stream_id()), queue:queue(nhttp_lib:stream_id())}.
+evict_oldest_reset(Set, Order) ->
+    case gb_sets:size(Set) >= ?H2_LOCAL_RESET_MEMORY of
+        true ->
+            {{value, Oldest}, Order1} = queue:out(Order),
+            {gb_sets:delete(Oldest, Set), Order1};
+        false ->
+            {Set, Order}
+    end.
+
+-doc "Keep the HPACK state and open the stream (RFC 9113 Section 4.3, Section 5.1).".
+-spec field_block_read(conn(), nhttp_lib:stream_id(), nhttp_hpack:state()) -> conn().
+field_block_read(#h2_conn{last_peer_stream_id = LastPeer} = Conn, StreamId, NewHpackDec) ->
+    Conn#h2_conn{hpack_dec = NewHpackDec, last_peer_stream_id = max(LastPeer, StreamId)}.
+
+-spec finalise_request_headers(nhttp_msg:request_shape(), settings()) ->
+    ok | {error, protocol_error}.
+finalise_request_headers(#{headers := Headers} = Shape, Settings) ->
+    case has_non_trailers_te(Headers) of
+        true ->
+            {error, protocol_error};
+        false ->
+            #{method := Method, protocol := Protocol, authority := Authority} = Shape,
+            check_extended_connect(Method, Protocol, Authority, Settings)
+    end.
+
+-spec finish_drain(
+    conn(),
+    queue:queue(nhttp_lib:stream_id()),
+    [iodata()],
+    #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}}
+) -> {conn(), iodata(), [event()]}.
+finish_drain(#h2_conn{send_q = #send_q{pending = Pending} = SendQ} = Conn, Order, Frames, Sent) ->
+    NewSendQ =
+        case map_size(Pending) of
+            0 -> undefined;
+            _ -> SendQ#send_q{order = Order}
+        end,
+    Events = [
+        {data_sent, StreamId, Bytes, Fin}
+     || {StreamId, {Bytes, Fin}} <- lists:sort(maps:to_list(Sent))
+    ],
+    {Conn#h2_conn{send_q = NewSendQ}, frames(Frames), Events}.
+
+-spec finish_recv(conn(), [event()], iodata()) -> recv_result().
+finish_recv(#h2_conn{send_q = undefined} = Conn, Events, ToSend) ->
+    recv_result(Conn, Events, ToSend);
+finish_recv(Conn, Events, ToSend) ->
+    case drain_send_q(Conn) of
+        {NewConn, [], []} ->
+            recv_result(NewConn, Events, ToSend);
+        {NewConn, Frames, Sent} ->
+            {ok, Events ++ Sent, NewConn, [ToSend, Frames]}
+    end.
+
+-spec frames([iodata()]) -> iodata().
+frames([]) ->
+    [];
+frames([Frame | Frames]) ->
+    frames(Frame, Frames).
+
+-spec frames(iodata(), [iodata()]) -> iodata().
+frames(Frame, []) ->
+    Frame;
+frames(Frame, Frames) ->
+    lists:reverse([Frame | Frames]).
+
+-spec get_or_create_stream(conn(), nhttp_lib:stream_id()) -> #h2_stream{}.
+get_or_create_stream(#h2_conn{streams = Streams, peer_settings = PeerSettings}, StreamId) ->
+    case maps:get(StreamId, Streams, undefined) of
+        undefined ->
+            InitialWindow = maps:get(
+                initial_window_size, PeerSettings, ?H2_INITIAL_WINDOW_SIZE
+            ),
+            #h2_stream{
+                id = StreamId,
+                state = idle,
+                send_window = InitialWindow,
+                recv_window = ?H2_INITIAL_WINDOW_SIZE
+            };
+        Stream ->
+            Stream
+    end.
+
+-spec has_non_trailers_te(nhttp_lib:headers()) -> boolean().
+has_non_trailers_te([]) -> false;
+has_non_trailers_te([{<<"te">>, V} | _]) when V =/= <<"trailers">> -> true;
+has_non_trailers_te([_ | Rest]) -> has_non_trailers_te(Rest).
+
+-spec header_block_too_large_error() -> {error, nhttp_h2_frame:decode_error()}.
+header_block_too_large_error() ->
+    {error,
+        {connection_error, enhance_your_calm,
+            <<"Header block exceeds SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 Section 10.5.1)">>}}.
 
 -spec hold_data(conn(), #h2_stream{}, iodata(), fin(), integer(), [iodata()]) ->
     {partial, conn(), iodata(), binary(), fin(), integer()}
@@ -1119,436 +1366,17 @@ hold_data(
     NewConn = Conn#h2_conn{streams = store_or_remove_stream(Streams, StreamId, Stream)},
     {partial, NewConn, frames(Frame, Frames), remainder(Data), EndStream, Window}.
 
--spec frames([iodata()]) -> iodata().
-frames([]) ->
-    [];
-frames([Frame | Frames]) ->
-    frames(Frame, Frames).
-
--spec frames(iodata(), [iodata()]) -> iodata().
-frames(Frame, []) ->
-    Frame;
-frames(Frame, Frames) ->
-    lists:reverse([Frame | Frames]).
-
--spec take(iodata(), non_neg_integer(), [iodata()]) -> {iodata(), iodata()}.
-take(Data, 0, Taken) ->
-    {lists:reverse(Taken), Data};
-take(Bin, N, []) when is_binary(Bin) ->
-    <<Head:N/binary, Tail/binary>> = Bin,
-    {Head, Tail};
-take(Bin, N, Taken) when is_binary(Bin) ->
-    <<Head:N/binary, Tail/binary>> = Bin,
-    {lists:reverse([Head | Taken]), Tail};
-take([Bin | Rest], N, Taken) when is_binary(Bin), byte_size(Bin) =< N ->
-    take(Rest, N - byte_size(Bin), [Bin | Taken]);
-take([Bin | Rest], N, Taken) when is_binary(Bin) ->
-    <<Head:N/binary, Tail/binary>> = Bin,
-    {lists:reverse([Head | Taken]), [Tail | Rest]};
-take([Byte | Rest], N, Taken) when is_integer(Byte) ->
-    take(Rest, N - 1, [Byte | Taken]);
-take([Nested | Rest], N, Taken) ->
-    case iolist_size(Nested) of
-        Size when Size =< N ->
-            take(Rest, N - Size, [Nested | Taken]);
-        _ ->
-            {Head, Tail} = take(Nested, N, []),
-            {lists:reverse([Head | Taken]), [Tail | Rest]}
-    end.
-
--spec remainder(iodata()) -> binary().
-remainder(Data) ->
-    retain_binary(iolist_to_binary(Data)).
-
--spec retain_binary(binary()) -> binary().
-retain_binary(Rest) ->
-    Size = byte_size(Rest),
-    case
-        Size > ?H2_HEAP_BINARY_LIMIT andalso
-            binary:referenced_byte_size(Rest) > ?H2_REMAINDER_RETENTION_RATIO * Size
-    of
-        true ->
-            binary:copy(Rest);
-        false ->
-            Rest
-    end.
-
--spec retain(iodata()) -> iodata().
-retain(Rest) when is_binary(Rest) ->
-    retain_binary(Rest);
-retain([Head | Rest]) when is_binary(Head) ->
-    [retain_binary(Head) | Rest];
-retain(Rest) ->
-    Rest.
-
--spec queue_remainder(conn(), #h2_stream{}, binary(), fin(), [iodata()]) ->
-    {queued, conn(), iodata(), pos_integer()} | {error, send_buffer_full}.
-queue_remainder(
-    #h2_conn{streams = Streams} = Conn, #h2_stream{id = StreamId} = Stream, Rest, EndStream, Frames
-) ->
-    Size = byte_size(Rest),
-    maybe
-        ok ?= check_send_buffer(Conn, Size, new_entry),
-        Entry = #pending{data = Rest, size = Size, fin = EndStream},
-        SendQ = #send_q{
-            pending = #{StreamId => Entry}, order = queue:from_list([StreamId]), bytes = Size
-        },
-        NewConn = Conn#h2_conn{streams = Streams#{StreamId => Stream}, send_q = SendQ},
-        {queued, NewConn, frames(Frames), Size}
-    end.
-
--spec queue_offer(conn(), nhttp_lib:stream_id(), iodata(), non_neg_integer(), fin()) ->
-    send_result().
-queue_offer(Conn, _StreamId, _Data, 0, nofin) ->
-    {ok, Conn, []};
-queue_offer(#h2_conn{streams = Streams} = Conn, StreamId, Data, 0, fin) ->
-    emit_data(Conn, maps:get(StreamId, Streams), Data, 0, fin, []);
-queue_offer(
-    #h2_conn{send_q = #send_q{pending = Pending, order = Order, bytes = Bytes} = SendQ} = Conn,
-    StreamId,
-    Data,
-    Size,
-    EndStream
-) ->
-    maybe
-        ok ?= check_send_buffer(Conn, Size, new_entry),
-        Entry = #pending{data = offer_data(Data), size = Size, fin = EndStream},
-        NewSendQ = SendQ#send_q{
-            pending = Pending#{StreamId => Entry},
-            order = enqueue_once(StreamId, Order),
-            bytes = Bytes + Size
-        },
-        {NewConn, Frames, _Events} = drain_send_q(Conn#h2_conn{send_q = NewSendQ}),
-        offer_result(NewConn, StreamId, Frames)
-    end.
-
--spec append_offer(
-    conn(), nhttp_lib:stream_id(), #pending{}, iodata(), non_neg_integer(), fin()
-) -> send_result().
-append_offer(Conn, _StreamId, _Entry, _Data, 0, nofin) ->
-    {ok, Conn, []};
-append_offer(
-    #h2_conn{send_q = #send_q{pending = Pending} = SendQ} = Conn,
-    StreamId,
-    #pending{size = Size} = Entry,
-    _Data,
-    0,
-    fin
-) ->
-    NewSendQ = SendQ#send_q{pending = Pending#{StreamId := Entry#pending{fin = fin}}},
-    {queued, Conn#h2_conn{send_q = NewSendQ}, [], Size};
-append_offer(
-    #h2_conn{send_q = #send_q{pending = Pending, bytes = Bytes} = SendQ} = Conn,
-    StreamId,
-    #pending{data = Held, size = Size} = Entry,
-    Data,
-    DataSize,
-    EndStream
-) ->
-    maybe
-        ok ?= check_send_buffer(Conn, DataSize, same_entry),
-        NewSize = Size + DataSize,
-        NewEntry = Entry#pending{
-            data = append_data(Held, Data), size = NewSize, fin = EndStream
-        },
-        NewSendQ = SendQ#send_q{pending = Pending#{StreamId := NewEntry}, bytes = Bytes + DataSize},
-        {queued, Conn#h2_conn{send_q = NewSendQ}, [], NewSize}
-    end.
-
--spec offer_data(iodata()) -> iodata().
-offer_data(Data) when is_binary(Data) ->
-    Data;
-offer_data(Data) ->
-    [Data].
-
--spec append_data(iodata(), iodata()) -> iodata().
-append_data(Held, Data) when is_binary(Held) ->
-    [Held, Data];
-append_data(Held, Data) ->
-    Held ++ [Data].
-
--spec enqueue_once(nhttp_lib:stream_id(), queue:queue(nhttp_lib:stream_id())) ->
-    queue:queue(nhttp_lib:stream_id()).
-enqueue_once(StreamId, Order) ->
-    case queue:member(StreamId, Order) of
-        true -> Order;
-        false -> queue:in(StreamId, Order)
-    end.
-
--spec offer_result(conn(), nhttp_lib:stream_id(), iodata()) ->
-    {ok, conn(), iodata()} | {queued, conn(), iodata(), pos_integer()}.
-offer_result(#h2_conn{send_q = undefined} = Conn, _StreamId, Frames) ->
-    {ok, Conn, Frames};
-offer_result(#h2_conn{send_q = #send_q{pending = Pending}} = Conn, StreamId, Frames) ->
-    case Pending of
-        #{StreamId := #pending{size = Size}} -> {queued, Conn, Frames, Size};
-        #{} -> {ok, Conn, Frames}
-    end.
-
--spec check_send_buffer(conn(), non_neg_integer(), new_entry | same_entry) ->
-    ok | {error, send_buffer_full}.
-check_send_buffer(#h2_conn{send_q = SendQ, max_send_buffer = MaxBytes} = Conn, Size, Entry) ->
-    {Bytes, Count} =
-        case SendQ of
-            undefined -> {0, 0};
-            #send_q{bytes = Held, pending = Pending} -> {Held, map_size(Pending)}
-        end,
-    case within_bound(Bytes + Size, MaxBytes) of
-        false ->
-            {error, send_buffer_full};
-        true when Entry =:= same_entry ->
-            ok;
-        true ->
-            case within_bound(Count + 1, queued_streams_bound(Conn)) of
-                true -> ok;
-                false -> {error, send_buffer_full}
-            end
-    end.
-
--spec within_bound(non_neg_integer(), pos_integer() | infinity) -> boolean().
-within_bound(_Value, infinity) -> true;
-within_bound(Value, Bound) -> Value =< Bound.
-
--spec queued_streams_bound(conn()) -> pos_integer() | infinity.
-queued_streams_bound(#h2_conn{max_queued_streams = undefined, peer_settings = PeerSettings}) ->
-    case maps:get(max_concurrent_streams, PeerSettings, infinity) of
-        infinity -> infinity;
-        PeerMax -> max(1, PeerMax div 4)
-    end;
-queued_streams_bound(#h2_conn{max_queued_streams = Bound}) ->
-    Bound.
-
--spec drain_send_q(conn()) -> {conn(), iodata(), [event()]}.
-drain_send_q(#h2_conn{send_window = ConnWindow} = Conn) when ConnWindow =< 0 ->
-    {Conn, [], []};
-drain_send_q(#h2_conn{send_q = #send_q{order = Order}, peer_settings = PeerSettings} = Conn) ->
-    MaxFrameSize = maps:get(max_frame_size, PeerSettings, ?H2_INITIAL_MAX_FRAME_SIZE),
-    round_robin(Conn, MaxFrameSize, Order, queue:new(), queue:new(), [], #{}).
-
--spec round_robin(
-    conn(),
-    pos_integer(),
-    queue:queue(nhttp_lib:stream_id()),
-    queue:queue(nhttp_lib:stream_id()),
-    queue:queue(nhttp_lib:stream_id()),
-    [iodata()],
-    #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}}
-) -> {conn(), iodata(), [event()]}.
-round_robin(
-    #h2_conn{send_window = ConnWindow} = Conn, _MaxFrameSize, Order, Runnable, Parked, Frames, Sent
-) when
-    ConnWindow =< 0
-->
-    finish_drain(Conn, queue:join(Parked, queue:join(Order, Runnable)), Frames, Sent);
-round_robin(Conn, MaxFrameSize, Order, Runnable, Parked, Frames, Sent) ->
-    case queue:out(Order) of
-        {empty, _} ->
-            case queue:is_empty(Runnable) of
-                true ->
-                    finish_drain(Conn, Parked, Frames, Sent);
-                false ->
-                    round_robin(Conn, MaxFrameSize, Runnable, queue:new(), Parked, Frames, Sent)
-            end;
-        {{value, StreamId}, Rest} ->
-            case drain_turn(Conn, MaxFrameSize, StreamId) of
-                {skip, NewConn} ->
-                    round_robin(NewConn, MaxFrameSize, Rest, Runnable, Parked, Frames, Sent);
-                blocked ->
-                    NewParked = queue:in(StreamId, Parked),
-                    round_robin(Conn, MaxFrameSize, Rest, Runnable, NewParked, Frames, Sent);
-                {sent, NewConn, Frame, Bytes, Fin, 0} ->
-                    NewSent = record_sent(Sent, StreamId, Bytes, Fin),
-                    round_robin(
-                        NewConn, MaxFrameSize, Rest, Runnable, Parked, [Frame | Frames], NewSent
-                    );
-                {sent, NewConn, Frame, Bytes, Fin, _Left} ->
-                    NewSent = record_sent(Sent, StreamId, Bytes, Fin),
-                    NewRunnable = queue:in(StreamId, Runnable),
-                    round_robin(
-                        NewConn, MaxFrameSize, Rest, NewRunnable, Parked, [Frame | Frames], NewSent
-                    )
-            end
-    end.
-
--spec drain_turn(conn(), pos_integer(), nhttp_lib:stream_id()) ->
-    {skip, conn()}
-    | blocked
-    | {sent, conn(), iodata(), non_neg_integer(), fin(), non_neg_integer()}.
-drain_turn(
-    #h2_conn{send_q = #send_q{pending = Pending}, streams = Streams, send_window = ConnWindow} =
-        Conn,
-    MaxFrameSize,
-    StreamId
-) ->
-    case Pending of
-        #{StreamId := #pending{data = Data, size = Size, fin = Fin}} ->
-            case stream_open_until_queued_fin_leaves(Streams, StreamId) of
-                {ok, #h2_stream{send_window = StreamWindow} = Stream} ->
-                    Quantum = min(min(StreamWindow, ConnWindow), MaxFrameSize),
-                    emit_pending(Conn, Stream, Data, Size, Fin, Quantum);
-                closed_by_peer ->
-                    {skip, remove_pending(Conn, StreamId)}
-            end;
-        #{} ->
-            {skip, Conn}
-    end.
-
--spec emit_pending(conn(), #h2_stream{}, iodata(), pos_integer(), fin(), integer()) ->
-    blocked | {sent, conn(), iodata(), non_neg_integer(), fin(), non_neg_integer()}.
-emit_pending(_Conn, _Stream, _Data, _Size, _Fin, Quantum) when Quantum =< 0 ->
-    blocked;
-emit_pending(Conn, #h2_stream{id = StreamId} = Stream, Data, Size, Fin, Quantum) when
-    Size =< Quantum
-->
-    {ok, NewConn, Frame} = emit_data(Conn, Stream, Data, Size, Fin, []),
-    {sent, remove_pending(NewConn, StreamId), Frame, Size, Fin, 0};
-emit_pending(
-    #h2_conn{send_q = #send_q{pending = Pending, bytes = Bytes} = SendQ} = Conn,
-    #h2_stream{id = StreamId} = Stream,
-    Data,
-    Size,
-    Fin,
-    Quantum
-) ->
-    {Taken, Rest} = take(Data, Quantum, []),
-    {ok, NewConn, Frame} = emit_data(Conn, Stream, Taken, Quantum, nofin, []),
-    Left = Size - Quantum,
-    Entry = #pending{data = retain(Rest), size = Left, fin = Fin},
-    NewSendQ = SendQ#send_q{pending = Pending#{StreamId := Entry}, bytes = Bytes - Quantum},
-    {sent, NewConn#h2_conn{send_q = NewSendQ}, Frame, Quantum, nofin, Left}.
-
--spec record_sent(
-    #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}},
-    nhttp_lib:stream_id(),
-    non_neg_integer(),
-    fin()
-) -> #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}}.
-record_sent(Sent, StreamId, Bytes, Fin) ->
-    case Sent of
-        #{StreamId := {Before, _}} -> Sent#{StreamId := {Before + Bytes, Fin}};
-        #{} -> Sent#{StreamId => {Bytes, Fin}}
-    end.
-
--spec finish_drain(
-    conn(),
-    queue:queue(nhttp_lib:stream_id()),
-    [iodata()],
-    #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}}
-) -> {conn(), iodata(), [event()]}.
-finish_drain(#h2_conn{send_q = #send_q{pending = Pending} = SendQ} = Conn, Order, Frames, Sent) ->
-    NewSendQ =
-        case map_size(Pending) of
-            0 -> undefined;
-            _ -> SendQ#send_q{order = Order}
-        end,
-    Events = [
-        {data_sent, StreamId, Bytes, Fin}
-     || {StreamId, {Bytes, Fin}} <- lists:sort(maps:to_list(Sent))
-    ],
-    {Conn#h2_conn{send_q = NewSendQ}, frames(Frames), Events}.
-
--spec stream_open_until_queued_fin_leaves(
-    #{nhttp_lib:stream_id() => #h2_stream{}}, nhttp_lib:stream_id()
-) -> {ok, #h2_stream{}} | closed_by_peer.
-stream_open_until_queued_fin_leaves(Streams, StreamId) ->
-    case Streams of
-        #{StreamId := #h2_stream{state = State} = Stream} ->
-            case is_send_state(State) of
-                true -> {ok, Stream};
-                false -> closed_by_peer
-            end;
-        #{} ->
-            closed_by_peer
-    end.
-
--spec remove_pending(conn(), nhttp_lib:stream_id()) -> conn().
-remove_pending(
-    #h2_conn{send_q = #send_q{pending = Pending, bytes = Bytes} = SendQ} = Conn, StreamId
-) ->
-    case Pending of
-        #{StreamId := #pending{size = Size}} ->
-            NewSendQ = SendQ#send_q{pending = maps:remove(StreamId, Pending), bytes = Bytes - Size},
-            Conn#h2_conn{send_q = NewSendQ};
-        #{} ->
-            Conn
-    end.
-
--spec purge_pending(conn(), nhttp_lib:stream_id()) -> conn().
-purge_pending(#h2_conn{send_q = undefined} = Conn, _StreamId) ->
-    Conn;
-purge_pending(Conn, StreamId) ->
-    settle_send_q(remove_pending(Conn, StreamId)).
-
--spec purge_pending_above(conn(), nhttp_lib:stream_id()) -> conn().
-purge_pending_above(#h2_conn{send_q = undefined} = Conn, _LastStreamId) ->
-    Conn;
-purge_pending_above(
-    #h2_conn{send_q = #send_q{pending = Pending}, role = Role} = Conn, LastStreamId
-) ->
-    Purged = [
-        StreamId
-     || StreamId <- maps:keys(Pending),
-        StreamId > LastStreamId,
-        not is_peer_initiated(Role, StreamId)
-    ],
-    settle_send_q(
-        lists:foldl(fun(StreamId, Acc) -> remove_pending(Acc, StreamId) end, Conn, Purged)
-    ).
-
--spec settle_send_q(conn()) -> conn().
-settle_send_q(#h2_conn{send_q = #send_q{pending = Pending}} = Conn) when map_size(Pending) =:= 0 ->
-    Conn#h2_conn{send_q = undefined};
-settle_send_q(Conn) ->
-    Conn.
-
--spec do_send_headers(conn(), nhttp_lib:stream_id(), nhttp_lib:headers(), fin()) ->
-    {ok, conn(), iodata()}.
-do_send_headers(
-    #h2_conn{hpack_enc = HpackEnc, streams = Streams, peer_settings = PeerSettings} = Conn,
-    StreamId,
-    Headers,
-    EndStream
-) ->
-    {ok, HeaderBlock, NewHpackEnc} = nhttp_hpack:encode(Headers, HpackEnc),
-    MaxFrameSize = maps:get(max_frame_size, PeerSettings, ?H2_INITIAL_MAX_FRAME_SIZE),
-    {ok, Frame} = nhttp_h2_frame:headers_with_continuation(
-        StreamId, EndStream, HeaderBlock, MaxFrameSize
-    ),
-    Stream = get_or_create_stream(Conn, StreamId),
-    OldState = Stream#h2_stream.state,
-    NewState = transition_on_send_headers(OldState, EndStream),
-    NewStream = Stream#h2_stream{state = NewState},
-    ActiveCount = Conn#h2_conn.active_stream_count,
-    NewActiveCount = update_active_count_on_transition(OldState, NewState, ActiveCount),
-    NewConn = Conn#h2_conn{
-        hpack_enc = NewHpackEnc,
-        streams = store_or_remove_stream(Streams, StreamId, NewStream),
-        active_stream_count = NewActiveCount
-    },
-    {ok, NewConn, Frame}.
-
--spec get_or_create_stream(conn(), nhttp_lib:stream_id()) -> #h2_stream{}.
-get_or_create_stream(#h2_conn{streams = Streams, peer_settings = PeerSettings}, StreamId) ->
-    case maps:get(StreamId, Streams, undefined) of
-        undefined ->
-            InitialWindow = maps:get(
-                initial_window_size, PeerSettings, ?H2_INITIAL_WINDOW_SIZE
-            ),
-            #h2_stream{
-                id = StreamId,
-                state = idle,
-                send_window = InitialWindow,
-                recv_window = ?H2_INITIAL_WINDOW_SIZE
-            };
-        Stream ->
-            Stream
-    end.
-
--spec header_block_too_large_error() -> {error, nhttp_h2_frame:decode_error()}.
-header_block_too_large_error() ->
+-spec hpack_decode_error(nhttp_hpack:decode_error()) -> {error, nhttp_h2_frame:decode_error()}.
+hpack_decode_error(header_list_too_large) ->
     {error,
-        {connection_error, enhance_your_calm,
-            <<"Header block exceeds SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 Section 10.5.1)">>}}.
+        {connection_error, enhance_your_calm, <<
+            "Decoded header list exceeds SETTINGS_MAX_HEADER_LIST_SIZE "
+            "(RFC 9113 Section 10.5.1)"
+        >>}};
+hpack_decode_error(HpackError) ->
+    {error,
+        {connection_error, compression_error,
+            iolist_to_binary(io_lib:format("HPACK decode error: ~p", [HpackError]))}}.
 
 -spec hpack_decode_opts(conn()) -> nhttp_hpack:decode_opts().
 hpack_decode_opts(#h2_conn{local_settings = Settings}) ->
@@ -1601,6 +1429,22 @@ is_peer_initiated(client, StreamId) -> StreamId band 1 =:= 0.
 is_send_state(open) -> true;
 is_send_state(half_closed_remote) -> true;
 is_send_state(_) -> false.
+
+-spec offer_data(iodata()) -> iodata().
+offer_data(Data) when is_binary(Data) ->
+    Data;
+offer_data(Data) ->
+    [Data].
+
+-spec offer_result(conn(), nhttp_lib:stream_id(), iodata()) ->
+    {ok, conn(), iodata()} | {queued, conn(), iodata(), pos_integer()}.
+offer_result(#h2_conn{send_q = undefined} = Conn, _StreamId, Frames) ->
+    {ok, Conn, Frames};
+offer_result(#h2_conn{send_q = #send_q{pending = Pending}} = Conn, StreamId, Frames) ->
+    case Pending of
+        #{StreamId := #pending{size = Size}} -> {queued, Conn, Frames, Size};
+        #{} -> {ok, Conn, Frames}
+    end.
 
 -spec process_continuation(conn(), nhttp_lib:stream_id(), fin(), binary()) -> frame_result().
 process_continuation(
@@ -1698,47 +1542,6 @@ process_data(#h2_conn{streams = Streams} = Conn, StreamId, EndStream, Payload, F
                     FlowError
             end
     end.
-
--spec discard_data(conn(), non_neg_integer()) ->
-    {ok, conn(), [event()], iodata()} | {error, nhttp_h2_frame:decode_error()}.
-discard_data(#h2_conn{recv_window = Window}, FlowLength) when FlowLength > Window ->
-    {error,
-        {connection_error, flow_control_error,
-            <<"DATA exceeds connection flow-control window (RFC 9113 Section 6.9)">>}};
-discard_data(Conn, 0) ->
-    {ok, Conn, [], []};
-discard_data(#h2_conn{recv_window = Window} = Conn, FlowLength) ->
-    {ok, Credited, Credit} = send_window_update(
-        Conn#h2_conn{recv_window = Window - FlowLength}, connection, FlowLength
-    ),
-    {ok, Credited, [], Credit}.
-
--spec reject_data(conn(), nhttp_lib:stream_id(), error_code(), non_neg_integer()) ->
-    {ok, conn(), [event()], iodata()} | {error, nhttp_h2_frame:decode_error()}.
-reject_data(Conn, StreamId, ErrorCode, FlowLength) ->
-    maybe
-        {ok, Credited, [], Credit} ?= discard_data(Conn, FlowLength),
-        {ok, RstFrame} = nhttp_h2_frame:rst_stream(StreamId, ErrorCode),
-        {ok, reset_locally(Credited, StreamId), [], [RstFrame, Credit]}
-    end.
-
--spec credit_padding(conn(), nhttp_lib:stream_id(), fin(), non_neg_integer()) ->
-    {conn(), iodata()}.
-credit_padding(Conn, _StreamId, _EndStream, 0) ->
-    {Conn, []};
-credit_padding(Conn, _StreamId, fin, Padding) ->
-    {ok, Conn1, ConnCredit} = send_window_update(Conn, connection, Padding),
-    {Conn1, ConnCredit};
-credit_padding(Conn, StreamId, nofin, Padding) ->
-    {ok, Conn1, ConnCredit} = send_window_update(Conn, connection, Padding),
-    {ok, Conn2, StreamCredit} = send_window_update(Conn1, StreamId, Padding),
-    {Conn2, [ConnCredit, StreamCredit]}.
-
--spec with_flow_length(nhttp_h2_frame:t(), binary()) -> frame().
-with_flow_length({data, StreamId, EndStream, Payload}, <<FlowLength:24, _/binary>>) ->
-    {data, StreamId, EndStream, Payload, FlowLength};
-with_flow_length(Frame, _Data) ->
-    Frame.
 
 -spec process_frame(conn(), frame()) -> frame_result().
 process_frame(#h2_conn{continuation_stream = ExpectedId}, Frame) when
@@ -1957,32 +1760,77 @@ process_settings(#h2_conn{peer_settings = OldSettings, streams = Streams} = Conn
         {ok, NewConn, [{settings, NewSettings}], AckFrame}
     end.
 
--spec adjust_stream_windows(#{nhttp_lib:stream_id() => #h2_stream{}}, integer()) ->
-    {ok, #{nhttp_lib:stream_id() => #h2_stream{}}} | {error, nhttp_h2_frame:decode_error()}.
-adjust_stream_windows(Streams, 0) ->
-    {ok, Streams};
-adjust_stream_windows(Streams, Delta) ->
-    adjust_stream_windows(maps:next(maps:iterator(Streams)), Delta, Streams).
+-spec purge_pending(conn(), nhttp_lib:stream_id()) -> conn().
+purge_pending(#h2_conn{send_q = undefined} = Conn, _StreamId) ->
+    Conn;
+purge_pending(Conn, StreamId) ->
+    settle_send_q(remove_pending(Conn, StreamId)).
 
--spec adjust_stream_windows(
-    {nhttp_lib:stream_id(), #h2_stream{}, maps:iterator(nhttp_lib:stream_id(), #h2_stream{})}
-    | none,
-    integer(),
-    #{nhttp_lib:stream_id() => #h2_stream{}}
-) -> {ok, #{nhttp_lib:stream_id() => #h2_stream{}}} | {error, nhttp_h2_frame:decode_error()}.
-adjust_stream_windows(none, _Delta, Streams) ->
-    {ok, Streams};
-adjust_stream_windows({StreamId, #h2_stream{send_window = Window} = Stream, Iter}, Delta, Streams) ->
-    NewWindow = Window + Delta,
-    case NewWindow > ?H2_MAX_WINDOW_SIZE of
-        true ->
-            {error,
-                {connection_error, flow_control_error,
-                    <<"Stream window overflow on SETTINGS_INITIAL_WINDOW_SIZE (RFC 9113 Section 6.9.2)">>}};
-        false ->
-            NewStream = Stream#h2_stream{send_window = NewWindow},
-            adjust_stream_windows(maps:next(Iter), Delta, Streams#{StreamId := NewStream})
+-spec purge_pending_above(conn(), nhttp_lib:stream_id()) -> conn().
+purge_pending_above(#h2_conn{send_q = undefined} = Conn, _LastStreamId) ->
+    Conn;
+purge_pending_above(
+    #h2_conn{send_q = #send_q{pending = Pending}, role = Role} = Conn, LastStreamId
+) ->
+    Purged = [
+        StreamId
+     || StreamId <- maps:keys(Pending),
+        StreamId > LastStreamId,
+        not is_peer_initiated(Role, StreamId)
+    ],
+    settle_send_q(
+        lists:foldl(fun(StreamId, Acc) -> remove_pending(Acc, StreamId) end, Conn, Purged)
+    ).
+
+-spec queue_offer(conn(), nhttp_lib:stream_id(), iodata(), non_neg_integer(), fin()) ->
+    send_result().
+queue_offer(Conn, _StreamId, _Data, 0, nofin) ->
+    {ok, Conn, []};
+queue_offer(#h2_conn{streams = Streams} = Conn, StreamId, Data, 0, fin) ->
+    emit_data(Conn, maps:get(StreamId, Streams), Data, 0, fin, []);
+queue_offer(
+    #h2_conn{send_q = #send_q{pending = Pending, order = Order, bytes = Bytes} = SendQ} = Conn,
+    StreamId,
+    Data,
+    Size,
+    EndStream
+) ->
+    maybe
+        ok ?= check_send_buffer(Conn, Size, new_entry),
+        Entry = #pending{data = offer_data(Data), size = Size, fin = EndStream},
+        NewSendQ = SendQ#send_q{
+            pending = Pending#{StreamId => Entry},
+            order = enqueue_once(StreamId, Order),
+            bytes = Bytes + Size
+        },
+        {NewConn, Frames, _Events} = drain_send_q(Conn#h2_conn{send_q = NewSendQ}),
+        offer_result(NewConn, StreamId, Frames)
     end.
+
+-spec queue_remainder(conn(), #h2_stream{}, binary(), fin(), [iodata()]) ->
+    {queued, conn(), iodata(), pos_integer()} | {error, send_buffer_full}.
+queue_remainder(
+    #h2_conn{streams = Streams} = Conn, #h2_stream{id = StreamId} = Stream, Rest, EndStream, Frames
+) ->
+    Size = byte_size(Rest),
+    maybe
+        ok ?= check_send_buffer(Conn, Size, new_entry),
+        Entry = #pending{data = Rest, size = Size, fin = EndStream},
+        SendQ = #send_q{
+            pending = #{StreamId => Entry}, order = queue:from_list([StreamId]), bytes = Size
+        },
+        NewConn = Conn#h2_conn{streams = Streams#{StreamId => Stream}, send_q = SendQ},
+        {queued, NewConn, frames(Frames), Size}
+    end.
+
+-spec queued_streams_bound(conn()) -> pos_integer() | infinity.
+queued_streams_bound(#h2_conn{max_queued_streams = undefined, peer_settings = PeerSettings}) ->
+    case maps:get(max_concurrent_streams, PeerSettings, infinity) of
+        infinity -> infinity;
+        PeerMax -> max(1, PeerMax div 4)
+    end;
+queued_streams_bound(#h2_conn{max_queued_streams = Bound}) ->
+    Bound.
 
 -spec rapid_reset_error() -> {error, nhttp_h2_frame:decode_error()}.
 rapid_reset_error() ->
@@ -1991,6 +1839,18 @@ rapid_reset_error() ->
             "Peer stream resets exceed SETTINGS_MAX_RESET_STREAMS "
             "(RFC 9113 Section 10.5)"
         >>}}.
+
+-spec record_sent(
+    #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}},
+    nhttp_lib:stream_id(),
+    non_neg_integer(),
+    fin()
+) -> #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}}.
+record_sent(Sent, StreamId, Bytes, Fin) ->
+    case Sent of
+        #{StreamId := {Before, _}} -> Sent#{StreamId := {Before + Bytes, Fin}};
+        #{} -> Sent#{StreamId => {Bytes, Fin}}
+    end.
 
 -spec recv_loop(conn(), binary(), [[event()]], iodata()) -> recv_result().
 recv_loop(Conn, Data, EventsAcc, ToSend) ->
@@ -2027,17 +1887,6 @@ recv_loop(Conn, Data, EventsAcc, ToSend) ->
             Error
     end.
 
--spec finish_recv(conn(), [event()], iodata()) -> recv_result().
-finish_recv(#h2_conn{send_q = undefined} = Conn, Events, ToSend) ->
-    recv_result(Conn, Events, ToSend);
-finish_recv(Conn, Events, ToSend) ->
-    case drain_send_q(Conn) of
-        {NewConn, [], []} ->
-            recv_result(NewConn, Events, ToSend);
-        {NewConn, Frames, Sent} ->
-            {ok, Events ++ Sent, NewConn, [ToSend, Frames]}
-    end.
-
 -spec recv_magic(conn(), binary()) -> recv_result().
 recv_magic(Conn, <<?H2_PREFACE, Rest/binary>>) ->
     recv_loop(Conn#h2_conn{state = preface}, Rest, [], []);
@@ -2054,6 +1903,142 @@ recv_result(Conn, Events, ToSend) ->
         _ -> {ok, Events, Conn, ToSend}
     end.
 
+-spec refuse_stream(conn(), nhttp_lib:stream_id(), binary()) -> frame_result().
+refuse_stream(Conn, StreamId, HeaderBlock) ->
+    maybe
+        {ok, Dropped} ?= drop_header_block(Conn, StreamId, HeaderBlock),
+        {ok, RstFrame} = nhttp_h2_frame:rst_stream(StreamId, refused_stream),
+        Refused = reset_locally(Dropped#h2_conn{last_peer_stream_id = StreamId}, StreamId),
+        {ok, Refused, [{stream_refused, StreamId}], RstFrame}
+    end.
+
+-spec reject_data(conn(), nhttp_lib:stream_id(), error_code(), non_neg_integer()) ->
+    {ok, conn(), [event()], iodata()} | {error, nhttp_h2_frame:decode_error()}.
+reject_data(Conn, StreamId, ErrorCode, FlowLength) ->
+    maybe
+        {ok, Credited, [], Credit} ?= discard_data(Conn, FlowLength),
+        {ok, RstFrame} = nhttp_h2_frame:rst_stream(StreamId, ErrorCode),
+        {ok, reset_locally(Credited, StreamId), [], [RstFrame, Credit]}
+    end.
+
+-spec remainder(iodata()) -> binary().
+remainder(Data) ->
+    retain_binary(iolist_to_binary(Data)).
+
+-spec remove_pending(conn(), nhttp_lib:stream_id()) -> conn().
+remove_pending(
+    #h2_conn{send_q = #send_q{pending = Pending, bytes = Bytes} = SendQ} = Conn, StreamId
+) ->
+    case Pending of
+        #{StreamId := #pending{size = Size}} ->
+            NewSendQ = SendQ#send_q{pending = maps:remove(StreamId, Pending), bytes = Bytes - Size},
+            Conn#h2_conn{send_q = NewSendQ};
+        #{} ->
+            Conn
+    end.
+
+-spec remove_stream(conn(), nhttp_lib:stream_id()) -> conn().
+remove_stream(#h2_conn{streams = Streams, active_stream_count = Count} = Conn, StreamId) ->
+    case maps:get(StreamId, Streams, undefined) of
+        undefined ->
+            Conn;
+        #h2_stream{state = closed} ->
+            Conn#h2_conn{streams = maps:remove(StreamId, Streams)};
+        #h2_stream{state = OldState} ->
+            NewCount =
+                case is_active_state(OldState) of
+                    true -> max(0, Count - 1);
+                    false -> Count
+                end,
+            Conn#h2_conn{
+                streams = maps:remove(StreamId, Streams),
+                active_stream_count = NewCount
+            }
+    end.
+
+-spec reset_locally(conn(), nhttp_lib:stream_id()) -> conn().
+reset_locally(#h2_conn{local_resets = Set, local_reset_order = Order} = Conn, StreamId) ->
+    {Set1, Order1} = evict_oldest_reset(Set, Order),
+    close_stream(
+        Conn#h2_conn{
+            local_resets = gb_sets:add(StreamId, Set1),
+            local_reset_order = queue:in(StreamId, Order1)
+        },
+        StreamId
+    ).
+
+-spec retain(iodata()) -> iodata().
+retain(Rest) when is_binary(Rest) ->
+    retain_binary(Rest);
+retain([Head | Rest]) when is_binary(Head) ->
+    [retain_binary(Head) | Rest];
+retain(Rest) ->
+    Rest.
+
+-spec retain_binary(binary()) -> binary().
+retain_binary(Rest) ->
+    Size = byte_size(Rest),
+    case
+        Size > ?H2_HEAP_BINARY_LIMIT andalso
+            binary:referenced_byte_size(Rest) > ?H2_REMAINDER_RETENTION_RATIO * Size
+    of
+        true ->
+            binary:copy(Rest);
+        false ->
+            Rest
+    end.
+
+-spec round_robin(
+    conn(),
+    pos_integer(),
+    queue:queue(nhttp_lib:stream_id()),
+    queue:queue(nhttp_lib:stream_id()),
+    queue:queue(nhttp_lib:stream_id()),
+    [iodata()],
+    #{nhttp_lib:stream_id() => {non_neg_integer(), fin()}}
+) -> {conn(), iodata(), [event()]}.
+round_robin(
+    #h2_conn{send_window = ConnWindow} = Conn, _MaxFrameSize, Order, Runnable, Parked, Frames, Sent
+) when
+    ConnWindow =< 0
+->
+    finish_drain(Conn, queue:join(Parked, queue:join(Order, Runnable)), Frames, Sent);
+round_robin(Conn, MaxFrameSize, Order, Runnable, Parked, Frames, Sent) ->
+    case queue:out(Order) of
+        {empty, _} ->
+            case queue:is_empty(Runnable) of
+                true ->
+                    finish_drain(Conn, Parked, Frames, Sent);
+                false ->
+                    round_robin(Conn, MaxFrameSize, Runnable, queue:new(), Parked, Frames, Sent)
+            end;
+        {{value, StreamId}, Rest} ->
+            case drain_turn(Conn, MaxFrameSize, StreamId) of
+                {skip, NewConn} ->
+                    round_robin(NewConn, MaxFrameSize, Rest, Runnable, Parked, Frames, Sent);
+                blocked ->
+                    NewParked = queue:in(StreamId, Parked),
+                    round_robin(Conn, MaxFrameSize, Rest, Runnable, NewParked, Frames, Sent);
+                {sent, NewConn, Frame, Bytes, Fin, 0} ->
+                    NewSent = record_sent(Sent, StreamId, Bytes, Fin),
+                    round_robin(
+                        NewConn, MaxFrameSize, Rest, Runnable, Parked, [Frame | Frames], NewSent
+                    );
+                {sent, NewConn, Frame, Bytes, Fin, _Left} ->
+                    NewSent = record_sent(Sent, StreamId, Bytes, Fin),
+                    NewRunnable = queue:in(StreamId, Runnable),
+                    round_robin(
+                        NewConn, MaxFrameSize, Rest, NewRunnable, Parked, [Frame | Frames], NewSent
+                    )
+            end
+    end.
+
+-spec settle_send_q(conn()) -> conn().
+settle_send_q(#h2_conn{send_q = #send_q{pending = Pending}} = Conn) when map_size(Pending) =:= 0 ->
+    Conn#h2_conn{send_q = undefined};
+settle_send_q(Conn) ->
+    Conn.
+
 -spec store_or_remove_stream(
     #{nhttp_lib:stream_id() => #h2_stream{}}, nhttp_lib:stream_id(), #h2_stream{}
 ) -> #{nhttp_lib:stream_id() => #h2_stream{}}.
@@ -2061,6 +2046,45 @@ store_or_remove_stream(Streams, StreamId, #h2_stream{state = closed}) ->
     maps:remove(StreamId, Streams);
 store_or_remove_stream(Streams, StreamId, Stream) ->
     Streams#{StreamId => Stream}.
+
+-spec stream_open_until_queued_fin_leaves(
+    #{nhttp_lib:stream_id() => #h2_stream{}}, nhttp_lib:stream_id()
+) -> {ok, #h2_stream{}} | closed_by_peer.
+stream_open_until_queued_fin_leaves(Streams, StreamId) ->
+    case Streams of
+        #{StreamId := #h2_stream{state = State} = Stream} ->
+            case is_send_state(State) of
+                true -> {ok, Stream};
+                false -> closed_by_peer
+            end;
+        #{} ->
+            closed_by_peer
+    end.
+
+-spec take(iodata(), non_neg_integer(), [iodata()]) -> {iodata(), iodata()}.
+take(Data, 0, Taken) ->
+    {lists:reverse(Taken), Data};
+take(Bin, N, []) when is_binary(Bin) ->
+    <<Head:N/binary, Tail/binary>> = Bin,
+    {Head, Tail};
+take(Bin, N, Taken) when is_binary(Bin) ->
+    <<Head:N/binary, Tail/binary>> = Bin,
+    {lists:reverse([Head | Taken]), Tail};
+take([Bin | Rest], N, Taken) when is_binary(Bin), byte_size(Bin) =< N ->
+    take(Rest, N - byte_size(Bin), [Bin | Taken]);
+take([Bin | Rest], N, Taken) when is_binary(Bin) ->
+    <<Head:N/binary, Tail/binary>> = Bin,
+    {lists:reverse([Head | Taken]), [Tail | Rest]};
+take([Byte | Rest], N, Taken) when is_integer(Byte) ->
+    take(Rest, N - 1, [Byte | Taken]);
+take([Nested | Rest], N, Taken) ->
+    case iolist_size(Nested) of
+        Size when Size =< N ->
+            take(Rest, N - Size, [Nested | Taken]);
+        _ ->
+            {Head, Tail} = take(Nested, N, []),
+            {lists:reverse([Head | Taken]), [Tail | Rest]}
+    end.
 
 -spec transition_on_recv_end_stream(stream_state(), fin()) -> stream_state().
 transition_on_recv_end_stream(open, fin) -> half_closed_remote;
@@ -2125,14 +2149,24 @@ validate_decoded_headers(Role, Headers, IsTrailers, Settings, StreamId) ->
                     <<"Invalid header field (RFC 9113 Section 8.1)">>}}
     end.
 
--spec validate_section(role(), nhttp_lib:headers(), boolean(), settings()) ->
-    ok | {error, protocol_error}.
-validate_section(_, Headers, true, _Settings) ->
-    validate_trailers(Headers);
-validate_section(server, Headers, false, Settings) ->
-    validate_request_headers(Headers, Settings);
-validate_section(client, Headers, false, _Settings) ->
-    validate_response_headers(Headers).
+-spec validate_header_sequence(boolean(), fin(), nhttp_lib:stream_id()) ->
+    ok | {error, nhttp_h2_frame:decode_error()}.
+validate_header_sequence(true, nofin, StreamId) ->
+    {error,
+        {stream_error, StreamId, protocol_error,
+            <<"Second HEADERS without END_STREAM (RFC 9113 Section 8.1)">>}};
+validate_header_sequence(_IsTrailers, _EndStream, _StreamId) ->
+    ok.
+
+-spec validate_no_pending_data(conn(), nhttp_lib:stream_id()) ->
+    ok | {error, {data_pending, nhttp_lib:stream_id()}}.
+validate_no_pending_data(#h2_conn{send_q = undefined}, _StreamId) ->
+    ok;
+validate_no_pending_data(#h2_conn{send_q = #send_q{pending = Pending}}, StreamId) ->
+    case maps:is_key(StreamId, Pending) of
+        true -> {error, {data_pending, StreamId}};
+        false -> ok
+    end.
 
 -spec validate_peer_stream_id(conn(), nhttp_lib:stream_id()) ->
     ok | {error, {connection_error, error_code(), binary()}}.
@@ -2181,20 +2215,6 @@ validate_recv_data(half_closed_local, _StreamId) ->
 validate_recv_data(_State, StreamId) ->
     {error, {stream_error, StreamId, stream_closed, <<"DATA on closed or half-closed stream">>}}.
 
--spec validate_recv_length(
-    non_neg_integer() | undefined, non_neg_integer(), fin(), nhttp_lib:stream_id()
-) ->
-    ok | {error, nhttp_h2_frame:decode_error()}.
-validate_recv_length(ContentLength, RecvBodyLen, EndStream, StreamId) ->
-    case nhttp_msg:validate_content_length(ContentLength, RecvBodyLen, EndStream) of
-        ok ->
-            ok;
-        {error, content_length_mismatch} ->
-            {error,
-                {stream_error, StreamId, protocol_error,
-                    <<"Content-Length mismatch (RFC 9113 Section 8.1.1)">>}}
-    end.
-
 -spec validate_recv_flow(integer(), integer(), nhttp_lib:stream_id()) ->
     ok | {error, nhttp_h2_frame:decode_error()}.
 validate_recv_flow(ConnWindow, _StreamWindow, _StreamId) when ConnWindow < 0 ->
@@ -2208,60 +2228,31 @@ validate_recv_flow(_ConnWindow, StreamWindow, StreamId) when StreamWindow < 0 ->
 validate_recv_flow(_ConnWindow, _StreamWindow, _StreamId) ->
     ok.
 
--spec build_headers_event(
-    role(), boolean(), nhttp_lib:stream_id(), nhttp_lib:headers(), fin(), conn()
+-spec validate_recv_headers(stream_state(), nhttp_lib:stream_id()) ->
+    ok | {error, nhttp_h2_frame:decode_error()}.
+validate_recv_headers(half_closed_remote, StreamId) ->
+    {error,
+        {stream_error, StreamId, stream_closed,
+            <<"HEADERS on half-closed (remote) stream (RFC 9113 Section 5.1)">>}};
+validate_recv_headers(closed, _StreamId) ->
+    {error,
+        {connection_error, stream_closed, <<"HEADERS on closed stream (RFC 9113 Section 5.1)">>}};
+validate_recv_headers(_State, _StreamId) ->
+    ok.
+
+-spec validate_recv_length(
+    non_neg_integer() | undefined, non_neg_integer(), fin(), nhttp_lib:stream_id()
 ) ->
-    {ok, [event()]} | {error, nhttp_h2_frame:decode_error()}.
-build_headers_event(_, true, StreamId, Headers, _Fin, _Conn) ->
-    {ok, [{trailers, StreamId, Headers}]};
-build_headers_event(server, false, StreamId, Headers, Fin, Conn) ->
-    Request = build_request(Conn, Headers),
-    {ok, [{request, StreamId, Request, Fin}]};
-build_headers_event(client, false, StreamId, Headers, Fin, _Conn) ->
-    case build_response(Headers) of
-        {ok, Response} ->
-            {ok, [{response, StreamId, Response, Fin}]};
-        {error, _StatusError} ->
+    ok | {error, nhttp_h2_frame:decode_error()}.
+validate_recv_length(ContentLength, RecvBodyLen, EndStream, StreamId) ->
+    case nhttp_msg:validate_content_length(ContentLength, RecvBodyLen, EndStream) of
+        ok ->
+            ok;
+        {error, content_length_mismatch} ->
             {error,
-                {stream_error, StreamId, protocol_error, <<
-                    "Malformed response: :status is not three digits in 100-599 "
-                    "(RFC 9113 Section 8.1.1, Section 8.3.2)"
-                >>}}
+                {stream_error, StreamId, protocol_error,
+                    <<"Content-Length mismatch (RFC 9113 Section 8.1.1)">>}}
     end.
-
--spec build_request(conn(), nhttp_lib:headers()) -> nhttp_lib:request().
-build_request(#h2_conn{peer = Peer}, Headers) ->
-    nhttp_msg:build_request(http2, Peer, Headers).
-
--spec build_response(nhttp_lib:headers()) ->
-    {ok, nhttp_lib:response()} | {error, nhttp_msg:status_error()}.
-build_response(Headers) ->
-    nhttp_msg:build_response(http2, Headers).
-
--spec check_extended_connect(
-    binary() | undefined, binary() | undefined, binary() | undefined, settings()
-) -> ok | {error, protocol_error}.
-check_extended_connect(Method, Protocol, Authority, Settings) ->
-    case nhttp_msg:check_extended_connect(Method, Protocol, Authority, Settings) of
-        ok -> ok;
-        {error, _} -> {error, protocol_error}
-    end.
-
--spec finalise_request_headers(nhttp_msg:request_shape(), settings()) ->
-    ok | {error, protocol_error}.
-finalise_request_headers(#{headers := Headers} = Shape, Settings) ->
-    case has_non_trailers_te(Headers) of
-        true ->
-            {error, protocol_error};
-        false ->
-            #{method := Method, protocol := Protocol, authority := Authority} = Shape,
-            check_extended_connect(Method, Protocol, Authority, Settings)
-    end.
-
--spec has_non_trailers_te(nhttp_lib:headers()) -> boolean().
-has_non_trailers_te([]) -> false;
-has_non_trailers_te([{<<"te">>, V} | _]) when V =/= <<"trailers">> -> true;
-has_non_trailers_te([_ | Rest]) -> has_non_trailers_te(Rest).
 
 -spec validate_request_headers(nhttp_lib:headers(), settings()) ->
     ok | {error, protocol_error}.
@@ -2303,6 +2294,15 @@ validate_response_headers([{Name, Value} | Rest], State) ->
             end
     end.
 
+-spec validate_section(role(), nhttp_lib:headers(), boolean(), settings()) ->
+    ok | {error, protocol_error}.
+validate_section(_, Headers, true, _Settings) ->
+    validate_trailers(Headers);
+validate_section(server, Headers, false, Settings) ->
+    validate_request_headers(Headers, Settings);
+validate_section(client, Headers, false, _Settings) ->
+    validate_response_headers(Headers).
+
 -spec validate_send_data(conn(), nhttp_lib:stream_id()) -> ok | {error, term()}.
 validate_send_data(#h2_conn{streams = Streams}, StreamId) ->
     case maps:get(StreamId, Streams, undefined) of
@@ -2313,16 +2313,6 @@ validate_send_data(#h2_conn{streams = Streams}, StreamId) ->
                 true -> ok;
                 false -> {error, {stream_closed, StreamId}}
             end
-    end.
-
--spec validate_no_pending_data(conn(), nhttp_lib:stream_id()) ->
-    ok | {error, {data_pending, nhttp_lib:stream_id()}}.
-validate_no_pending_data(#h2_conn{send_q = undefined}, _StreamId) ->
-    ok;
-validate_no_pending_data(#h2_conn{send_q = #send_q{pending = Pending}}, StreamId) ->
-    case maps:is_key(StreamId, Pending) of
-        true -> {error, {data_pending, StreamId}};
-        false -> ok
     end.
 
 -spec validate_send_headers(conn(), nhttp_lib:stream_id()) -> ok | {error, term()}.
@@ -2372,3 +2362,13 @@ was_stream_used(server, StreamId, NextId, _LastPeer) when StreamId band 1 =:= 0 
     StreamId < NextId;
 was_stream_used(_, _, _, _) ->
     false.
+
+-spec with_flow_length(nhttp_h2_frame:t(), binary()) -> frame().
+with_flow_length({data, StreamId, EndStream, Payload}, <<FlowLength:24, _/binary>>) ->
+    {data, StreamId, EndStream, Payload, FlowLength};
+with_flow_length(Frame, _Data) ->
+    Frame.
+
+-spec within_bound(non_neg_integer(), pos_integer() | infinity) -> boolean().
+within_bound(_Value, infinity) -> true;
+within_bound(Value, Bound) -> Value =< Bound.

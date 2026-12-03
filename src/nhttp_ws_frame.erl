@@ -633,20 +633,6 @@ decode_raw_unmasked(
 decode_raw_unmasked(Data, Cap) ->
     incomplete(Data, parse_header(Data, client, Cap)).
 
--doc """
-Map the header of a frame that is not complete to the `decode_raw/3` result.
-A known length gives the bytes missing to the end of the frame.
-""".
--spec incomplete(binary(), parsed_header()) -> raw_decode_result().
-incomplete(Data, {ok, _Fin, _Opcode, HeaderSize, Len, _MaskKey}) ->
-    {more, HeaderSize + Len - byte_size(Data)};
-incomplete(Data, {key, HeaderSize, Len}) ->
-    {more, HeaderSize + Len - byte_size(Data)};
-incomplete(_Data, {more, _} = More) ->
-    More;
-incomplete(_Data, {error, _} = Err) ->
-    Err.
-
 -spec decode_unmasked_complete(0 | 1, 0..7, 0..15, binary(), binary()) -> decode_result().
 decode_unmasked_complete(_Fin, Rsv, _Opcode, _Data, _Rest) when Rsv =/= 0 ->
     {error, reserved_bits_set};
@@ -667,6 +653,20 @@ effective_cap(Limits) ->
         infinity -> infinity;
         Cap -> max(Cap, ?MAX_CONTROL_PAYLOAD)
     end.
+
+-doc """
+Map the header of a frame that is not complete to the `decode_raw/3` result.
+A known length gives the bytes missing to the end of the frame.
+""".
+-spec incomplete(binary(), parsed_header()) -> raw_decode_result().
+incomplete(Data, {ok, _Fin, _Opcode, HeaderSize, Len, _MaskKey}) ->
+    {more, HeaderSize + Len - byte_size(Data)};
+incomplete(Data, {key, HeaderSize, Len}) ->
+    {more, HeaderSize + Len - byte_size(Data)};
+incomplete(_Data, {more, _} = More) ->
+    More;
+incomplete(_Data, {error, _} = Err) ->
+    Err.
 
 -doc """
 The one header parser of the module. `{key, HeaderSize, Len}` means that the
@@ -699,15 +699,6 @@ parse_header(<<Fin:1, 0:3, Opcode:4, _Mask:1, 127:7, _:1, Len:63, Rest/binary>>,
 parse_header(<<_:9, 127:7, Rest/binary>>, _Role, _Cap) ->
     {more, 8 - byte_size(Rest)}.
 
--spec with_key(0 | 1, 0..15, 2 | 4 | 10, non_neg_integer(), binary(), client | server) ->
-    parsed_header().
-with_key(Fin, Opcode, LenSize, Len, _Rest, client) ->
-    {ok, Fin, Opcode, LenSize, Len, <<>>};
-with_key(Fin, Opcode, LenSize, Len, <<MaskKey:4/binary, _/binary>>, server) ->
-    {ok, Fin, Opcode, LenSize + 4, Len, MaskKey};
-with_key(_Fin, _Opcode, LenSize, Len, _Rest, server) ->
-    {key, LenSize + 4, Len}.
-
 -spec partial_slice(
     0..15, binary(), pos_integer(), binary(), non_neg_integer(), non_neg_integer()
 ) -> {ok, 0..15, binary()} | none.
@@ -716,6 +707,15 @@ partial_slice(_Op, _Data, _HeaderSize, _MaskKey, Scanned, Avail) when Avail =< S
 partial_slice(Op, Data, HeaderSize, MaskKey, Scanned, Avail) ->
     Slice = binary:part(Data, HeaderSize + Scanned, Avail - Scanned),
     {ok, Op, unmask_from(MaskKey, Scanned, Slice)}.
+
+-spec with_key(0 | 1, 0..15, 2 | 4 | 10, non_neg_integer(), binary(), client | server) ->
+    parsed_header().
+with_key(Fin, Opcode, LenSize, Len, _Rest, client) ->
+    {ok, Fin, Opcode, LenSize, Len, <<>>};
+with_key(Fin, Opcode, LenSize, Len, <<MaskKey:4/binary, _/binary>>, server) ->
+    {ok, Fin, Opcode, LenSize + 4, Len, MaskKey};
+with_key(_Fin, _Opcode, LenSize, Len, _Rest, server) ->
+    {key, LenSize + 4, Len}.
 
 %%%-----------------------------------------------------------------------------
 %% INTERNAL: VALIDATION
