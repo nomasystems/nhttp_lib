@@ -75,15 +75,48 @@ octets of a body between two calls.
 
 A decoder holds compiled patterns from `binary:compile_pattern/1`, so it is
 valid only on the node that made it.
+
+## Encoder
+
+`encode/2` writes a whole body. `part_head/3` and `close/1` write the octets
+around each body, for a caller that sends the bodies itself:
+
+```erlang
+Boundary = nhttp_multipart:boundary(),
+ContentType = nhttp_multipart:content_type(<<"form-data">>, Boundary),
+{ok, Size} = nhttp_multipart:encoded_size(Boundary, [{Headers, FileSize}]),
+{ok, Head} = nhttp_multipart:part_head(Boundary, first, Headers),
+Tail = nhttp_multipart:close(Boundary).
+```
+
+The caller sends `Head`, the `FileSize` octets of the file, then `Tail`.
+
+The first part starts with `--B`, every later part with `CRLF--B`, and the
+body ends with `CRLF--B--CRLF` (RFC 2046 Section 5.1.1). A part header name
+is a lowercase token (RFC 9110 Section 5.6.2). A value holds no control
+octet other than HTAB, no `0x7F`, and no SP or HTAB at its edges (RFC 9110
+Section 5.5). The encoder refuses any other field with
+`{invalid_field, Reason, Name}`, so no field can end its line or its block
+early.
+
+The encoder does not read the bodies. A body that holds the delimiter ends
+its part early, so the boundary must not occur in any body. `boundary/0`
+gives 192 random bits, which makes that a matter of chance that a caller
+can ignore. A boundary from elsewhere must pass the rules of `boundary/1`,
+which the encoder does not check.
 """.
 
 -export([boundary/1]).
 
 -export([decoder/2, decode/2, finish/1]).
 
+-export([boundary/0, content_type/2, encode/2, encoded_size/2, part_head/3, close/1]).
+
 -export_type([boundary_error/0]).
 
 -export_type([decode_error/0, decoder/0, event/0, limit/0, limits/0]).
+
+-export_type([encode_error/0, field_error/0, part_headers/0, position/0]).
 
 -type boundary_error() :: not_multipart | missing_boundary | invalid_boundary.
 
@@ -110,9 +143,20 @@ valid only on the node that made it.
     | too_many_parts
     | truncated.
 
+-type part_headers() :: nhttp_lib:headers().
+
+-type position() :: first | next.
+
+-type field_error() ::
+    {invalid_field, nhttp_headers:field_name_error() | nhttp_headers:field_value_error(), binary()}.
+
+-type encode_error() :: no_parts | field_error().
+
 -type phase() :: preamble | body | delimiter | headers | done.
 
 -define(MAX_BOUNDARY_SIZE, 70).
+
+-define(BOUNDARY_RANDOM_OCTETS, 24).
 
 -define(CRLF, <<"\r\n">>).
 
@@ -203,6 +247,62 @@ finish(#mp_dec{phase = done}) ->
     ok;
 finish(#mp_dec{}) ->
     {error, truncated}.
+
+-doc """
+A new boundary: 24 octets of `crypto:strong_rand_bytes/1` in base64url
+without padding. It has 32 octets, and each is a token octet and a `bchar`.
+""".
+-spec boundary() -> binary().
+boundary() ->
+    base64:encode(crypto:strong_rand_bytes(?BOUNDARY_RANDOM_OCTETS), #{
+        mode => urlsafe, padding => false
+    }).
+
+-doc """
+The `Content-Type` field value of a `multipart/Subtype` body. The boundary
+is a token, or a quoted-string when it holds a `bchar` that is not a token
+octet (RFC 9110 Section 5.6.6). No `bchar` needs a quoted-pair.
+""".
+-spec content_type(Subtype :: binary(), Boundary :: binary()) -> binary().
+content_type(Subtype, Boundary) ->
+    case nhttp_headers:is_token(Boundary) of
+        true -> <<"multipart/", Subtype/binary, "; boundary=", Boundary/binary>>;
+        false -> <<"multipart/", Subtype/binary, "; boundary=\"", Boundary/binary, "\"">>
+    end.
+
+-doc "Encode a whole body. An empty list of parts is `no_parts`.".
+-spec encode(binary(), [{part_headers(), iodata()}]) -> {ok, iodata()} | {error, encode_error()}.
+encode(_Boundary, []) ->
+    {error, no_parts};
+encode(Boundary, Parts) ->
+    encode_parts(Boundary, first, Parts, []).
+
+-doc """
+The size of the body that `encode/2` gives for parts of these sizes, for a
+`Content-Length`. An empty list of parts is `no_parts`.
+""".
+-spec encoded_size(binary(), [{part_headers(), non_neg_integer()}]) ->
+    {ok, non_neg_integer()} | {error, encode_error()}.
+encoded_size(_Boundary, []) ->
+    {error, no_parts};
+encoded_size(Boundary, Parts) ->
+    size_parts(Boundary, first, Parts, 0).
+
+-doc """
+The delimiter line and the header block of one part, up to and with the
+empty line. `first` is the first part of the body, and `next` is every
+later part.
+""".
+-spec part_head(binary(), position(), part_headers()) -> {ok, iodata()} | {error, field_error()}.
+part_head(Boundary, Position, Headers) ->
+    field_lines(
+        Headers, nhttp_headers:non_tchar_pattern(), [dash_boundary(Position), Boundary, ?CRLF]
+    ).
+
+-doc "The close-delimiter after the last body, with its CRLF.".
+-spec close(binary()) -> iodata().
+close(Boundary) ->
+    [<<"\r\n--">>, Boundary, <<"--\r\n">>].
 
 -spec step(binary(), decoder(), [event()]) ->
     {ok, [event()], decoder()} | {error, decode_error()}.
@@ -406,6 +506,61 @@ plus_one(Max) -> Max + 1.
 -spec split(binary(), non_neg_integer()) -> binary().
 split(Bin, Pos) ->
     binary:part(Bin, Pos, byte_size(Bin) - Pos).
+
+-spec encode_parts(binary(), position(), [{part_headers(), iodata()}], iodata()) ->
+    {ok, iodata()} | {error, field_error()}.
+encode_parts(Boundary, Position, [{Headers, Body} | Parts], Acc) ->
+    case part_head(Boundary, Position, Headers) of
+        {ok, Head} -> encode_parts(Boundary, next, Parts, [Acc, Head, Body]);
+        {error, Reason} -> {error, Reason}
+    end;
+encode_parts(Boundary, next, [], Acc) ->
+    {ok, [Acc | close(Boundary)]}.
+
+-spec size_parts(binary(), position(), [{part_headers(), non_neg_integer()}], non_neg_integer()) ->
+    {ok, non_neg_integer()} | {error, field_error()}.
+size_parts(Boundary, Position, [{Headers, BodySize} | Parts], Acc) ->
+    case part_head(Boundary, Position, Headers) of
+        {ok, Head} -> size_parts(Boundary, next, Parts, Acc + iolist_size(Head) + BodySize);
+        {error, Reason} -> {error, Reason}
+    end;
+size_parts(Boundary, next, [], Acc) ->
+    {ok, Acc + iolist_size(close(Boundary))}.
+
+-spec dash_boundary(position()) -> binary().
+dash_boundary(first) -> <<"--">>;
+dash_boundary(next) -> <<"\r\n--">>.
+
+-spec field_lines(part_headers(), binary:cp(), iodata()) ->
+    {ok, iodata()} | {error, field_error()}.
+field_lines([{Name, Value} | Headers], NonTchar, Acc) ->
+    maybe
+        ok ?= field_name(Name, NonTchar),
+        ok ?= nhttp_headers:validate_field_value(Value),
+        field_lines(Headers, NonTchar, [Acc, Name, <<": ">>, Value, ?CRLF])
+    else
+        {error, Reason} -> {error, {invalid_field, Reason, Name}}
+    end;
+field_lines([], _NonTchar, Acc) ->
+    {ok, [Acc, ?CRLF]}.
+
+-spec field_name(binary(), binary:cp()) -> ok | {error, nhttp_headers:field_name_error()}.
+field_name(Name, NonTchar) ->
+    %% A lowercase token passes validate_field_name/1, so only a failure needs the strict reason.
+    case
+        Name =/= <<>> andalso binary:match(Name, NonTchar) =:= nomatch andalso
+            nhttp_headers:lower_field_name(Name) =:= Name
+    of
+        true -> ok;
+        false -> strict_field_name(Name)
+    end.
+
+-spec strict_field_name(binary()) -> {error, nhttp_headers:field_name_error()}.
+strict_field_name(Name) ->
+    case nhttp_headers:validate_field_name(Name) of
+        ok -> {error, invalid_field_name_char};
+        {error, Reason} -> {error, Reason}
+    end.
 
 -spec valid_boundary(binary()) -> {ok, binary()} | {error, invalid_boundary}.
 valid_boundary(Value) when

@@ -18,7 +18,8 @@ and the `Content-Disposition` parameters of RFC 2183 Section 2.
 all() ->
     [
         {group, content_disposition},
-        {group, part}
+        {group, part},
+        {group, headers}
     ].
 
 groups() ->
@@ -57,6 +58,20 @@ groups() ->
             part_default_content_type,
             part_repeated_content_type,
             part_other_headers_are_ignored
+        ]},
+        {headers, [parallel], [
+            headers_field,
+            headers_quote_in_name,
+            headers_backslash_and_percent_stay,
+            headers_newlines_in_name,
+            headers_filename_escapes,
+            headers_file_default_content_type,
+            headers_file_given_content_type,
+            headers_empty_filename,
+            headers_field_with_content_type,
+            headers_raw_utf8,
+            headers_refuse_control_octets,
+            headers_read_back_by_part
         ]}
     ].
 
@@ -312,11 +327,156 @@ part_other_headers_are_ignored(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
+%%% HEADERS
+%%%-----------------------------------------------------------------------------
+
+headers_field(_Config) ->
+    ?assertEqual(
+        {ok, [{<<"content-disposition">>, <<"form-data; name=\"title\"">>}]},
+        nhttp_form_data:headers(<<"title">>, #{})
+    ).
+
+%% WHATWG HTML 4.10.22.8: `"` becomes `%22`.
+headers_quote_in_name(_Config) ->
+    ?assertEqual(<<"form-data; name=\"a%22b\"">>, disposition(<<"a\"b">>, #{})).
+
+%% WHATWG HTML 4.10.22.8: "The user agent must not perform any other escapes."
+headers_backslash_and_percent_stay(_Config) ->
+    ?assertEqual(<<"form-data; name=\"a\\b\"">>, disposition(<<"a\\b">>, #{})),
+    ?assertEqual(<<"form-data; name=\"a%b\"">>, disposition(<<"a%b">>, #{})),
+    ?assertEqual(<<"form-data; name=\"a%22b\"">>, disposition(<<"a%22b">>, #{})).
+
+%% WHATWG HTML 4.10.22.8: a lone CR or LF in a name becomes CRLF, then CR and
+%% LF become `%0D` and `%0A`.
+headers_newlines_in_name(_Config) ->
+    lists:foreach(
+        fun({Name, Escaped}) ->
+            ?assertEqual(
+                <<"form-data; name=\"", Escaped/binary, "\"">>, disposition(Name, #{}), Name
+            )
+        end,
+        [
+            {<<"a\r\nb">>, <<"a%0D%0Ab">>},
+            {<<"a\rb">>, <<"a%0D%0Ab">>},
+            {<<"a\nb">>, <<"a%0D%0Ab">>},
+            {<<"a\n\rb">>, <<"a%0D%0A%0D%0Ab">>},
+            {<<"\r\r\n">>, <<"%0D%0A%0D%0A">>}
+        ]
+    ).
+
+%% A filename gets the escapes and no newline normalization.
+headers_filename_escapes(_Config) ->
+    lists:foreach(
+        fun({Filename, Escaped}) ->
+            ?assertEqual(
+                <<"form-data; name=\"f\"; filename=\"", Escaped/binary, "\"">>,
+                disposition(<<"f">>, #{filename => Filename}),
+                Filename
+            )
+        end,
+        [
+            {<<"q\"uote.txt">>, <<"q%22uote.txt">>},
+            {<<"a\rb">>, <<"a%0Db">>},
+            {<<"a\nb">>, <<"a%0Ab">>},
+            {<<"a\r\nb">>, <<"a%0D%0Ab">>},
+            {<<"back\\slash.txt">>, <<"back\\slash.txt">>},
+            {<<"C:\\dir\\a%b.txt">>, <<"C:\\dir\\a%b.txt">>}
+        ]
+    ).
+
+%% RFC 7578 Section 4.4: a file without a known type is
+%% `application/octet-stream`.
+headers_file_default_content_type(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {<<"content-disposition">>, <<"form-data; name=\"f\"; filename=\"a.bin\"">>},
+            {<<"content-type">>, <<"application/octet-stream">>}
+        ]},
+        nhttp_form_data:headers(<<"f">>, #{filename => <<"a.bin">>})
+    ).
+
+headers_file_given_content_type(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {<<"content-disposition">>, <<"form-data; name=\"f\"; filename=\"a.txt\"">>},
+            {<<"content-type">>, <<"text/plain">>}
+        ]},
+        nhttp_form_data:headers(<<"f">>, #{
+            filename => <<"a.txt">>, content_type => <<"text/plain">>
+        })
+    ).
+
+%% WHATWG HTML 4.10.22.4: a file input with no file is a file with an empty
+%% name and type `application/octet-stream`.
+headers_empty_filename(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {<<"content-disposition">>, <<"form-data; name=\"f_none\"; filename=\"\"">>},
+            {<<"content-type">>, <<"application/octet-stream">>}
+        ]},
+        nhttp_form_data:headers(<<"f_none">>, #{filename => <<>>})
+    ).
+
+%% RFC 7578 Section 4.4 allows a Content-Type on any part.
+headers_field_with_content_type(_Config) ->
+    ?assertEqual(
+        {ok, [
+            {<<"content-disposition">>, <<"form-data; name=\"doc\"">>},
+            {<<"content-type">>, <<"application/json">>}
+        ]},
+        nhttp_form_data:headers(<<"doc">>, #{content_type => <<"application/json">>})
+    ).
+
+%% RFC 7578 Section 5.1: names and filenames can be raw UTF-8.
+headers_raw_utf8(_Config) ->
+    Name = <<16#C3, 16#B1, "ame">>,
+    Filename = <<"na", 16#C3, 16#AF, "ve.txt">>,
+    ?assertEqual(
+        <<"form-data; name=\"", Name/binary, "\"; filename=\"", Filename/binary, "\"">>,
+        disposition(Name, #{filename => Filename})
+    ).
+
+headers_refuse_control_octets(_Config) ->
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_value_char, <<"content-disposition">>}},
+        nhttp_form_data:headers(<<"a", 0, "b">>, #{})
+    ),
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_value_char, <<"content-disposition">>}},
+        nhttp_form_data:headers(<<"a">>, #{filename => <<"x", 16#7F>>})
+    ),
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_value_char, <<"content-type">>}},
+        nhttp_form_data:headers(<<"a">>, #{content_type => <<"text/plain\r\nx: y">>})
+    ),
+    ?assertEqual(
+        {error, {invalid_field, field_value_edge_whitespace, <<"content-type">>}},
+        nhttp_form_data:headers(<<"a">>, #{filename => <<"a">>, content_type => <<"text/plain ">>})
+    ).
+
+headers_read_back_by_part(_Config) ->
+    {ok, Headers} = nhttp_form_data:headers(
+        <<"upload">>, #{filename => <<"report 2026.pdf">>, content_type => <<"application/pdf">>}
+    ),
+    ?assertEqual(
+        {ok, #{
+            name => <<"upload">>,
+            filename => <<"report 2026.pdf">>,
+            content_type => <<"application/pdf">>
+        }},
+        nhttp_form_data:part(Headers)
+    ).
+
+%%%-----------------------------------------------------------------------------
 %%% HELPERS
 %%%-----------------------------------------------------------------------------
 
 cd(Type, Params) ->
     #{type => Type, params => Params}.
+
+disposition(Name, Opts) ->
+    {ok, [{<<"content-disposition">>, Value} | _]} = nhttp_form_data:headers(Name, Opts),
+    Value.
 
 part(ContentDisposition) ->
     nhttp_form_data:part([{<<"content-disposition">>, ContentDisposition}]).

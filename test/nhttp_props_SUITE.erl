@@ -228,7 +228,11 @@ groups() ->
         {multipart_props, [parallel], [
             multipart_chunking_invariance,
             multipart_one_octet_at_a_time,
-            multipart_no_empty_body_event
+            multipart_no_empty_body_event,
+            multipart_form_round_trip,
+            multipart_encoded_size,
+            multipart_boundary_is_valid,
+            multipart_whatwg_name
         ]}
     ].
 
@@ -763,3 +767,15 @@ multipart_one_octet_at_a_time(Config) ->
 
 multipart_no_empty_body_event(Config) ->
     run_property(nhttp_multipart_props, prop_no_empty_body_event, Config).
+
+multipart_form_round_trip(Config) ->
+    run_property(nhttp_multipart_props, prop_form_round_trip, Config).
+
+multipart_encoded_size(Config) ->
+    run_property(nhttp_multipart_props, prop_encoded_size, Config).
+
+multipart_boundary_is_valid(Config) ->
+    run_property(nhttp_multipart_props, prop_boundary_is_valid, Config).
+
+multipart_whatwg_name(Config) ->
+    run_property(nhttp_multipart_props, prop_whatwg_name, Config).

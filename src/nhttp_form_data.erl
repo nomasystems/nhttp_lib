@@ -46,6 +46,23 @@ Section 3.3. This module reads the RFC 9110 Section 5.6.6 grammar of
 - RFC 822 limits a quoted-string to US-ASCII. This module accepts octets
   0x80 to 0xFF in it, as RFC 7578 Section 5.1 allows for raw UTF-8.
 
+## The send rule
+
+`headers/2` writes the fields of one part as the WHATWG form submission
+algorithm does (WHATWG HTML Section 4.10.22.8). In the name, a CR without an
+LF after it and an LF without a CR before it become CRLF. Then, in the name
+and the filename, CR becomes `%0D`, LF becomes `%0A` and `"` becomes `%22`.
+The function does no other escape, and it never writes `filename*`. A file
+part, one with a `filename`, gets a `content-type`, `application/octet-stream`
+when the options give none. Another part gets one only when the options give
+it (RFC 7578 Section 4.4). The field names are lowercase.
+
+A name or a filename that holds `\` does not read back as the sender wrote
+it. The WHATWG rule sends `\` unescaped, and `part/1` reads it as the start
+of a quoted-pair, as RFC 822 Section 3.3 requires. Chrome, Firefox and curl
+send `\` the same way, so the two ends of this library agree with the
+browsers and not with each other on that octet.
+
 ## The filename
 
 A `filename` can hold a path. Use only the last path segment of it (RFC
@@ -53,17 +70,21 @@ A `filename` can hold a path. Use only the last path segment of it (RFC
 """.
 
 -export([
+    headers/2,
     parse_content_disposition/1,
     part/1
 ]).
 
 -export_type([
     disposition/0,
+    form_opts/0,
     part_error/0,
     part_info/0
 ]).
 
 -type disposition() :: #{type := binary(), params := [{binary(), binary()}]}.
+
+-type form_opts() :: #{filename => binary(), content_type => binary()}.
 
 -type part_info() :: #{name := binary(), filename => binary(), content_type := binary()}.
 
@@ -76,6 +97,26 @@ A `filename` can hold a path. Use only the last path segment of it (RFC
     | invalid_content_type.
 
 -define(DEFAULT_CONTENT_TYPE, <<"text/plain">>).
+
+-define(FILE_CONTENT_TYPE, <<"application/octet-stream">>).
+
+-define(CRLF_ESCAPED, "%0D%0A").
+
+-doc """
+The `content-disposition` field of a part with this name, and its
+`content-type` field when one applies. Octets 0x80 to 0xFF stay as they are
+(RFC 7578 Section 5.1). A control octet that the escapes do not remove is
+`{invalid_field, Reason, FieldName}`.
+""".
+-spec headers(Name :: binary(), form_opts()) ->
+    {ok, nhttp_lib:headers()} | {error, nhttp_multipart:field_error()}.
+headers(Name, Opts) ->
+    Disposition = disposition(escape(Name, name), Opts),
+    Fields = [{<<"content-disposition">>, Disposition} | content_type_field(Opts)],
+    case invalid_value(Fields) of
+        none -> {ok, Fields};
+        Error -> {error, Error}
+    end.
 
 -doc "Parse a `Content-Disposition` field value into its normal form.".
 -spec parse_content_disposition(binary()) ->
@@ -138,3 +179,62 @@ form_data_params(Params) ->
         {[Name], []} -> {ok, #{name => Name}};
         {[Name], [Filename]} -> {ok, #{name => Name, filename => Filename}}
     end.
+
+-spec disposition(binary(), form_opts()) -> binary().
+disposition(Name, #{filename := Filename}) ->
+    Escaped = escape(Filename, filename),
+    <<"form-data; name=\"", Name/binary, "\"; filename=\"", Escaped/binary, "\"">>;
+disposition(Name, #{}) ->
+    <<"form-data; name=\"", Name/binary, "\"">>.
+
+-spec content_type_field(form_opts()) -> nhttp_lib:headers().
+content_type_field(#{content_type := ContentType}) ->
+    [{<<"content-type">>, ContentType}];
+content_type_field(#{filename := _}) ->
+    [{<<"content-type">>, ?FILE_CONTENT_TYPE}];
+content_type_field(#{}) ->
+    [].
+
+-spec invalid_value(nhttp_lib:headers()) -> none | nhttp_multipart:field_error().
+invalid_value([{Field, Value} | Fields]) ->
+    case nhttp_headers:validate_field_value(Value) of
+        ok -> invalid_value(Fields);
+        {error, Reason} -> {invalid_field, Reason, Field}
+    end;
+invalid_value([]) ->
+    none.
+
+-spec escape(binary(), name | filename) -> binary().
+escape(Bin, Kind) ->
+    case first_special(Bin, 0) of
+        none -> Bin;
+        Pos -> escape(split(Bin, Pos), Kind, binary:part(Bin, 0, Pos))
+    end.
+
+-spec first_special(binary(), non_neg_integer()) -> non_neg_integer() | none.
+first_special(<<C, _/binary>>, Pos) when C =:= $"; C =:= $\r; C =:= $\n ->
+    Pos;
+first_special(<<_, Rest/binary>>, Pos) ->
+    first_special(Rest, Pos + 1);
+first_special(<<>>, _Pos) ->
+    none.
+
+-spec escape(binary(), name | filename, binary()) -> binary().
+escape(<<$", Rest/binary>>, Kind, Acc) ->
+    escape(Rest, Kind, <<Acc/binary, "%22">>);
+escape(<<"\r\n", Rest/binary>>, name, Acc) ->
+    escape(Rest, name, <<Acc/binary, ?CRLF_ESCAPED>>);
+escape(<<C, Rest/binary>>, name, Acc) when C =:= $\r; C =:= $\n ->
+    escape(Rest, name, <<Acc/binary, ?CRLF_ESCAPED>>);
+escape(<<$\r, Rest/binary>>, filename, Acc) ->
+    escape(Rest, filename, <<Acc/binary, "%0D">>);
+escape(<<$\n, Rest/binary>>, filename, Acc) ->
+    escape(Rest, filename, <<Acc/binary, "%0A">>);
+escape(<<C, Rest/binary>>, Kind, Acc) ->
+    escape(Rest, Kind, <<Acc/binary, C>>);
+escape(<<>>, _Kind, Acc) ->
+    Acc.
+
+-spec split(binary(), non_neg_integer()) -> binary().
+split(Bin, Pos) ->
+    binary:part(Bin, Pos, byte_size(Bin) - Pos).

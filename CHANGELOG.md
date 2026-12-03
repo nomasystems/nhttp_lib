@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The decoder accepts transport padding. It refuses a bare LF and a
   delimiter that is the prefix of a line. It takes the limits
   `max_header_size`, `max_headers_count` and `max_parts`.
+- `nhttp_multipart:encode/2` writes a `multipart/*` body (RFC 2046 Section
+  5.1.1). `part_head/3` and `close/1` write the octets around each body for a
+  caller that sends the bodies itself, and `encoded_size/2` gives the size of
+  the body for a `Content-Length`. The encoder refuses a part header name that
+  is not a lowercase token and a value that holds a control octet. An empty
+  list of parts is `no_parts`. `boundary/0` gives 32 random token octets, and
+  `content_type/2` gives the `Content-Type` field value.
+- `nhttp_form_data:headers/2` writes the `content-disposition` and the
+  `content-type` fields of one part with the escapes of the WHATWG form
+  submission algorithm. CR, LF and `"` in a name or a filename become `%0D`,
+  `%0A` and `%22`. A name or a filename that holds `\` does not read back
+  through `part/1` as it was sent.
 
 ## [2.1.1]
 

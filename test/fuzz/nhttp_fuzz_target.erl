@@ -445,6 +445,10 @@ can stop an incomplete block before its first invalid octet arrives. The events
 of each run follow `(headers, body*, end_of_part)*`, then `done`, and no
 `{body, <<>>}` appears. `parsed` is a run that reached `done`, `incomplete` is
 `{error, truncated}` from `finish/1`.
+
+A run that reached `done` is encoded again with `encode/2` and the boundary
+that the decoder used, and the new octets must decode to the same events. A
+run with zero parts must give `no_parts` from `encode/2`.
 """.
 -spec multipart(binary()) -> result().
 multipart(Bin) ->
@@ -454,9 +458,44 @@ multipart(Bin) ->
         {ok, Whole} ?= multipart_run(Boundary, [Bin], #{}),
         {ok, Split} ?= multipart_run(Boundary, Pieces, #{}),
         ok ?= multipart_agree(Whole, Split),
+        ok ?= multipart_reencode(multipart_used_boundary(Boundary), Whole),
         {ok, _Capped} ?= multipart_run(Boundary, Pieces, ?MULTIPART_LIMITS),
         {ok, element(1, Whole)}
     end.
+
+-spec multipart_reencode(binary(), multipart_run()) -> ok | {error, finding()}.
+multipart_reencode(Boundary, {parsed, Events}) ->
+    Parts = multipart_parts_of(Events, []),
+    case {Parts, nhttp_multipart:encode(Boundary, Parts)} of
+        {[], {error, no_parts}} ->
+            ok;
+        {[_ | _], {ok, Wire}} ->
+            case multipart_run(Boundary, [iolist_to_binary(Wire)], #{}) of
+                {ok, {parsed, Events}} -> ok;
+                {ok, Other} -> {error, {round_trip, Events, Other}};
+                {error, _} = Error -> Error
+            end;
+        {_, Other} ->
+            {error, {round_trip, Events, Other}}
+    end;
+multipart_reencode(_Boundary, {Outcome, _}) when Outcome =:= incomplete; Outcome =:= refused ->
+    ok.
+
+-spec multipart_used_boundary(binary()) -> binary().
+multipart_used_boundary(Boundary) ->
+    case nhttp_multipart:decoder(Boundary, #{}) of
+        {ok, _} -> Boundary;
+        {error, invalid_boundary} -> ?MULTIPART_FALLBACK_BOUNDARY
+    end.
+
+-spec multipart_parts_of([nhttp_multipart:event()], [{nhttp_lib:headers(), binary()}]) ->
+    [{nhttp_lib:headers(), binary()}].
+multipart_parts_of([{headers, Headers}, {body, Body}, end_of_part | Rest], Acc) ->
+    multipart_parts_of(Rest, [{Headers, Body} | Acc]);
+multipart_parts_of([{headers, Headers}, end_of_part | Rest], Acc) ->
+    multipart_parts_of(Rest, [{Headers, <<>>} | Acc]);
+multipart_parts_of([done], Acc) ->
+    lists:reverse(Acc).
 
 -doc "Two runs of one input must give the same outcome, the same events and the same reason.".
 -spec multipart_agree(term(), term()) -> ok | {error, finding()}.

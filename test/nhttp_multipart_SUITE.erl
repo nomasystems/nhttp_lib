@@ -25,7 +25,8 @@ all() ->
         {group, limits},
         {group, finish},
         {group, vectors},
-        {group, binary_cost}
+        {group, binary_cost},
+        {group, encode}
     ].
 
 groups() ->
@@ -128,6 +129,25 @@ groups() ->
         ]},
         {binary_cost, [], [
             decode_64k_x16_allocates_below_delimiter
+        ]},
+        {encode, [parallel], [
+            encode_one_part,
+            encode_two_parts,
+            encode_iodata_body,
+            encode_part_without_headers,
+            encode_no_parts,
+            encoded_size_equals_encode,
+            part_head_positions,
+            close_octets,
+            part_head_refuses_value,
+            part_head_refuses_name,
+            encode_refuses_invalid_field,
+            boundary_is_random_token,
+            content_type_token_boundary,
+            content_type_quoted_boundary,
+            encode_equals_chrome_158_form,
+            encode_equals_firefox_161_form,
+            encode_equals_curl_8_23_form
         ]}
     ].
 
@@ -669,8 +689,231 @@ decode_64k_x16_allocates_below_delimiter(_Config) ->
     end.
 
 %%%-----------------------------------------------------------------------------
+%%% ENCODE
+%%%-----------------------------------------------------------------------------
+
+encode_one_part(_Config) ->
+    ?assertEqual(
+        <<"--bnd\r\na: 1\r\n\r\nhello\r\n--bnd--\r\n">>,
+        encode(<<"bnd">>, [{[{<<"a">>, <<"1">>}], <<"hello">>}])
+    ).
+
+%% RFC 2046 Section 5.1.1: the first part starts with `--B`, every later part
+%% with `CRLF--B`, and the body ends with `CRLF--B--`.
+encode_two_parts(_Config) ->
+    ?assertEqual(
+        <<"--bnd\r\na: 1\r\n\r\none\r\n--bnd\r\nb: 2\r\nc: 3\r\n\r\ntwo\r\n--bnd--\r\n">>,
+        encode(<<"bnd">>, [
+            {[{<<"a">>, <<"1">>}], <<"one">>},
+            {[{<<"b">>, <<"2">>}, {<<"c">>, <<"3">>}], <<"two">>}
+        ])
+    ).
+
+encode_iodata_body(_Config) ->
+    ?assertEqual(
+        <<"--bnd\r\n\r\nabcd\r\n--bnd--\r\n">>,
+        encode(<<"bnd">>, [{[], [<<"a">>, [$b, <<"c">>], $d]}])
+    ).
+
+encode_part_without_headers(_Config) ->
+    ?assertEqual(
+        <<"--bnd\r\n\r\n\r\n--bnd\r\n\r\nx\r\n--bnd--\r\n">>,
+        encode(<<"bnd">>, [{[], <<>>}, {[], <<"x">>}])
+    ).
+
+encode_no_parts(_Config) ->
+    ?assertEqual({error, no_parts}, nhttp_multipart:encode(<<"bnd">>, [])),
+    ?assertEqual({error, no_parts}, nhttp_multipart:encoded_size(<<"bnd">>, [])).
+
+encoded_size_equals_encode(_Config) ->
+    lists:foreach(
+        fun(Parts) ->
+            {ok, Wire} = nhttp_multipart:encode(<<"bnd">>, Parts),
+            Sizes = [{Headers, iolist_size(Body)} || {Headers, Body} <- Parts],
+            ?assertEqual({ok, iolist_size(Wire)}, nhttp_multipart:encoded_size(<<"bnd">>, Sizes))
+        end,
+        [
+            [{[], <<>>}],
+            [{[{<<"a">>, <<"1">>}], <<"hello">>}],
+            [{[{<<"a">>, <<>>}], [<<"x">>, "yz"]}, {[], binary:copy(<<"0">>, 5000)}]
+        ]
+    ).
+
+part_head_positions(_Config) ->
+    Headers = [{<<"a">>, <<"1">>}],
+    {ok, First} = nhttp_multipart:part_head(<<"bnd">>, first, Headers),
+    {ok, Next} = nhttp_multipart:part_head(<<"bnd">>, next, Headers),
+    ?assertEqual(<<"--bnd\r\na: 1\r\n\r\n">>, iolist_to_binary(First)),
+    ?assertEqual(<<"\r\n--bnd\r\na: 1\r\n\r\n">>, iolist_to_binary(Next)).
+
+close_octets(_Config) ->
+    ?assertEqual(<<"\r\n--bnd--\r\n">>, iolist_to_binary(nhttp_multipart:close(<<"bnd">>))).
+
+%% RFC 9110 Section 5.5: a field value holds no CR, LF, NUL or other control
+%% octet except HTAB, and no SP or HTAB at its edges.
+part_head_refuses_value(_Config) ->
+    lists:foreach(
+        fun({Value, Reason}) ->
+            ?assertEqual(
+                {error, {invalid_field, Reason, <<"a">>}},
+                nhttp_multipart:part_head(<<"bnd">>, first, [{<<"a">>, Value}]),
+                Value
+            )
+        end,
+        [
+            {<<"x\ry">>, invalid_field_value_char},
+            {<<"x\ny">>, invalid_field_value_char},
+            {<<"x", 0, "y">>, invalid_field_value_char},
+            {<<"x\r\n--bnd">>, invalid_field_value_char},
+            {<<" x">>, field_value_edge_whitespace},
+            {<<"x\t">>, field_value_edge_whitespace}
+        ]
+    ).
+
+%% A part header name is a lowercase token (RFC 9110 Section 5.6.2).
+part_head_refuses_name(_Config) ->
+    lists:foreach(
+        fun({Name, Reason}) ->
+            ?assertEqual(
+                {error, {invalid_field, Reason, Name}},
+                nhttp_multipart:part_head(<<"bnd">>, next, [{<<"ok">>, <<"1">>}, {Name, <<"v">>}]),
+                Name
+            )
+        end,
+        [
+            {<<>>, empty_field_name},
+            {<<"Content-Type">>, uppercase_field_name},
+            {<<"a b">>, invalid_field_name_char},
+            {<<"a:b">>, invalid_field_name_char},
+            {<<"a\"b">>, invalid_field_name_char},
+            {<<"a(b">>, invalid_field_name_char},
+            {<<"a@b">>, invalid_field_name_char},
+            {<<"a\r\nb">>, invalid_field_name_char}
+        ]
+    ).
+
+encode_refuses_invalid_field(_Config) ->
+    Bad = [{<<"a">>, <<"x\r\ny">>}],
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_value_char, <<"a">>}},
+        nhttp_multipart:encode(<<"bnd">>, [{[], <<"ok">>}, {Bad, <<"x">>}])
+    ),
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_value_char, <<"a">>}},
+        nhttp_multipart:encoded_size(<<"bnd">>, [{[], 2}, {Bad, 1}])
+    ).
+
+boundary_is_random_token(_Config) ->
+    Boundaries = [nhttp_multipart:boundary() || _ <- lists:seq(1, 100)],
+    ?assertEqual(100, length(lists:usort(Boundaries))),
+    lists:foreach(
+        fun(B) ->
+            ?assertEqual(32, byte_size(B)),
+            ?assert(nhttp_headers:is_token(B), B),
+            ?assertEqual(<<>>, <<<<C>> || <<C>> <= B, not is_base64url(C)>>, B),
+            ?assertEqual({ok, B}, boundary(nhttp_multipart:content_type(<<"form-data">>, B)))
+        end,
+        Boundaries
+    ).
+
+content_type_token_boundary(_Config) ->
+    ?assertEqual(
+        <<"multipart/form-data; boundary=abc">>,
+        nhttp_multipart:content_type(<<"form-data">>, <<"abc">>)
+    ).
+
+%% `bchars` that are not `tchar` need a quoted-string (RFC 9110 Section
+%% 5.6.6). No `bchar` needs a quoted-pair.
+content_type_quoted_boundary(_Config) ->
+    lists:foreach(
+        fun(B) ->
+            ContentType = nhttp_multipart:content_type(<<"mixed">>, B),
+            ?assertEqual(<<"multipart/mixed; boundary=\"", B/binary, "\"">>, ContentType),
+            ?assertEqual({ok, B}, boundary(ContentType))
+        end,
+        [<<"a b">>, <<"a(b)">>, <<"a,b">>, <<"a/b:c=d?">>]
+    ).
+
+encode_equals_chrome_158_form(_Config) ->
+    encode_equals_vector("chrome_158_form", browser_form_parts()).
+
+encode_equals_firefox_161_form(_Config) ->
+    encode_equals_vector("firefox_161_form", browser_form_parts()).
+
+encode_equals_curl_8_23_form(_Config) ->
+    encode_equals_vector("curl_8_23_form", curl_form_parts()).
+
+%%%-----------------------------------------------------------------------------
 %%% HELPERS
 %%%-----------------------------------------------------------------------------
+
+encode(Boundary, Parts) ->
+    {ok, Wire} = nhttp_multipart:encode(Boundary, Parts),
+    iolist_to_binary(Wire).
+
+is_base64url(C) ->
+    (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse
+        (C >= $0 andalso C =< $9) orelse C =:= $- orelse C =:= $_.
+
+%% The vectors carry `Content-Disposition` and `Content-Type`, and the encoder
+%% writes the names in lowercase. Every other octet must be equal.
+encode_equals_vector(Name, Parts) ->
+    Dir = filename:join([project_root(), "test", "fixtures", "multipart"]),
+    {ok, Terms} = file:consult(filename:join(Dir, Name ++ ".vector")),
+    {ok, Body} = file:read_file(filename:join(Dir, Name ++ ".body")),
+    {boundary, Boundary} = lists:keyfind(boundary, 1, Terms),
+    Lower = lists:foldl(
+        fun({From, To}, Acc) -> binary:replace(Acc, From, To, [global]) end,
+        Body,
+        [
+            {<<"\r\nContent-Disposition: ">>, <<"\r\ncontent-disposition: ">>},
+            {<<"\r\nContent-Type: ">>, <<"\r\ncontent-type: ">>}
+        ]
+    ),
+    ?assertEqual(Lower, encode(Boundary, Parts)).
+
+browser_form_parts() ->
+    [
+        field(<<"title">>, <<"hello">>),
+        field(<<"a\"b">>, <<"quote">>),
+        field(<<"a\\b">>, <<"backslash">>),
+        field(<<"a%b">>, <<"percent">>),
+        field(<<"a\r\nb">>, <<"crlf">>),
+        field(<<"a\nb">>, <<"lf">>),
+        field(<<16#C3, 16#B1, "ame">>, nihongo()),
+        field(<<"notes">>, <<"line one\r\nline two">>),
+        file(<<"f_plain">>, <<"plain.txt">>, <<"plain text\r\n">>),
+        file(<<"f_backslash">>, <<"back\\slash.txt">>, <<"backslash\n">>),
+        file(<<"f_quote">>, <<"q\"uote.txt">>, <<"quote\n">>),
+        file(
+            <<"f_utf8">>, <<"na", 16#C3, 16#AF, "ve-", (nihongo())/binary, ".txt">>, <<"utf-8\n">>
+        ),
+        {form_headers(<<"f_none">>, #{filename => <<>>}), <<>>}
+    ].
+
+curl_form_parts() ->
+    [
+        field(<<"title">>, <<"hello">>),
+        field(<<"a\"b">>, <<"quote">>),
+        field(<<"a\\b">>, <<"backslash">>),
+        file(<<"f_plain">>, <<"plain.txt">>, <<"plain text\r\n">>),
+        file(<<"f_backslash">>, <<"back\\slash.txt">>, <<"backslash\n">>),
+        file(<<"f_quote">>, <<"q\"uote.txt">>, <<"quote\n">>),
+        file(<<"f_utf8">>, <<"na", 16#C3, 16#AF, "ve-", (nihongo())/binary, ".txt">>, <<"utf-8\n">>)
+    ].
+
+nihongo() ->
+    <<16#E6, 16#97, 16#A5, 16#E6, 16#9C, 16#AC, 16#E8, 16#AA, 16#9E>>.
+
+field(Name, Value) ->
+    {form_headers(Name, #{}), Value}.
+
+file(Name, Filename, Body) ->
+    {form_headers(Name, #{filename => Filename, content_type => <<"text/plain">>}), Body}.
+
+form_headers(Name, Opts) ->
+    {ok, Headers} = nhttp_form_data:headers(Name, Opts),
+    Headers.
 
 measure_calls(Boundary, Chunks) ->
     {ok, D0} = nhttp_multipart:decoder(Boundary, #{}),
