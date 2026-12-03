@@ -18,6 +18,7 @@ Tests for `nhttp_media_type`, the media type grammar of RFC 9110 Section
 all() ->
     [
         {group, parse},
+        {group, marked},
         {group, content_type}
     ].
 
@@ -47,6 +48,11 @@ groups() ->
             comment_is_refused,
             quoted_value_then_parameter,
             quoted_pair_htab
+        ]},
+        {marked, [parallel], [
+            marked_quoted_pair,
+            marked_plain_values,
+            marked_agrees_with_parse
         ]},
         {content_type, [parallel], [
             content_type_present,
@@ -207,6 +213,66 @@ quoted_pair_htab(_Config) ->
         {ok, mt(<<"text">>, <<"plain">>, [{<<"t">>, <<"a\tb">>}])},
         nhttp_media_type:parse(<<"text/plain;t=\"a\\\tb\"">>)
     ).
+
+%%%-----------------------------------------------------------------------------
+%%% MARKED
+%%%-----------------------------------------------------------------------------
+
+marked_quoted_pair(_Config) ->
+    ?assertEqual(
+        {ok, #{
+            type => <<"multipart">>,
+            subtype => <<"form-data">>,
+            params => [
+                {<<"boundary">>, <<"ab">>, quoted_pair},
+                {<<"x">>, <<"y z">>, plain},
+                {<<"q">>, <<"\"">>, quoted_pair}
+            ]
+        }},
+        nhttp_media_type:parse_marked(
+            <<"multipart/form-data; boundary=\"a\\b\"; x=\"y z\"; q=\"\\\"\"">>
+        )
+    ).
+
+marked_plain_values(_Config) ->
+    ?assertEqual(
+        {ok, #{
+            type => <<"text">>,
+            subtype => <<"plain">>,
+            params => [{<<"charset">>, <<"utf-8">>, plain}, {<<"a">>, <<"b c">>, plain}]
+        }},
+        nhttp_media_type:parse_marked(<<"Text/plain;Charset=utf-8;a=\"b c\"">>)
+    ).
+
+%% `parse_marked/1` reads the grammar of `parse/1`: the same values, the same
+%% errors.
+marked_agrees_with_parse(_Config) ->
+    lists:foreach(
+        fun(Bin) ->
+            ?assertEqual(
+                nhttp_media_type:parse(Bin), unmark(nhttp_media_type:parse_marked(Bin)), Bin
+            )
+        end,
+        [
+            <<"text/html">>,
+            <<"text/html;charset=utf-8">>,
+            <<"text/plain; a=\"x\\\\y\"; b=c">>,
+            <<"a/b;;c=d">>,
+            <<"a/b; c=\"d">>,
+            <<"a/b; c=\"\\">>,
+            <<"a/b c">>,
+            <<"a/b; c">>,
+            <<"a / b">>,
+            <<"a/b; c=\"\t\\\t\"">>,
+            <<"a/b; c=\"", 0, "\"">>,
+            <<>>
+        ]
+    ).
+
+unmark({ok, #{params := Params} = MediaType}) ->
+    {ok, MediaType#{params := [{Name, Value} || {Name, Value, _Mark} <- Params]}};
+unmark({error, _} = Error) ->
+    Error.
 
 %%%-----------------------------------------------------------------------------
 %%% CONTENT-TYPE

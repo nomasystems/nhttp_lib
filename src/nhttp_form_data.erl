@@ -14,8 +14,13 @@ one part. The disposition type is `form-data`, and it has exactly one
 `name` parameter (RFC 7578 Section 4.2). A repeated `name` or `filename`
 is `duplicate_parameter`, because two recipients can select different
 values. A part without a Content-Type is `text/plain` (RFC 7578 Section
-4.4). The function ignores every other field (RFC 7578 Section 4.8) and the
-`filename*` parameter, which RFC 7578 Section 4.2 forbids.
+4.4). The function ignores every other field (RFC 7578 Section 4.8).
+
+RFC 7578 Section 4.2 forbids the `filename*` parameter. A part with
+`filename*` and no `filename` is `extended_filename`, so a caller that
+identifies an upload by its `filename` does not read the part as a plain
+field. A part with both keeps `filename`, and the function ignores
+`filename*`.
 
 ## The receive rule
 
@@ -32,6 +37,12 @@ loses its closing DQUOTE to the quoted-pair, so `part/1` refuses the field
 with `invalid_content_disposition`. No encoding on the sender side can
 change this, because the RFC rule and the WHATWG rule disagree on that
 octet.
+
+The quoted-pair also makes a risk for a check of the file name extension.
+`filename="a.ph\p"` reads as `a.php` here. Go `mime/multipart` keeps the
+backslash and reads `a.ph\p`. If one check runs in front of this parser and
+one runs behind it, the two can disagree. Check the filename that `part/1`
+returns, not the filename that another parser read.
 
 ## Difference from the MIME grammar
 
@@ -94,6 +105,7 @@ A `filename` can hold a path. Use only the last path segment of it (RFC
     | not_form_data
     | missing_name
     | duplicate_parameter
+    | extended_filename
     | invalid_content_type.
 
 -define(DEFAULT_CONTENT_TYPE, <<"text/plain">>).
@@ -129,33 +141,34 @@ content_type_field(#{}) ->
 
 -spec disposition(binary(), form_opts()) -> binary().
 disposition(Name, #{filename := Filename}) ->
-    Escaped = escape(Filename, filename),
-    <<"form-data; name=\"", Name/binary, "\"; filename=\"", Escaped/binary, "\"">>;
+    iolist_to_binary([
+        <<"form-data; name=\"">>,
+        escape(Name, name),
+        <<"\"; filename=\"">>,
+        escape(Filename, filename),
+        $"
+    ]);
 disposition(Name, #{}) ->
-    <<"form-data; name=\"", Name/binary, "\"">>.
+    iolist_to_binary([<<"form-data; name=\"">>, escape(Name, name), $"]).
 
--spec escape(binary(), name | filename) -> binary().
+-spec escape(binary(), name | filename) -> iodata().
 escape(Bin, Kind) ->
     case first_special(Bin, 0) of
         none -> Bin;
-        Pos -> escape(split(Bin, Pos), Kind, binary:part(Bin, 0, Pos))
+        Pos -> [binary:part(Bin, 0, Pos), escape_special(split(Bin, Pos), Kind)]
     end.
 
--spec escape(binary(), name | filename, binary()) -> binary().
-escape(<<$", Rest/binary>>, Kind, Acc) ->
-    escape(Rest, Kind, <<Acc/binary, "%22">>);
-escape(<<"\r\n", Rest/binary>>, name, Acc) ->
-    escape(Rest, name, <<Acc/binary, ?CRLF_ESCAPED>>);
-escape(<<C, Rest/binary>>, name, Acc) when C =:= $\r; C =:= $\n ->
-    escape(Rest, name, <<Acc/binary, ?CRLF_ESCAPED>>);
-escape(<<$\r, Rest/binary>>, filename, Acc) ->
-    escape(Rest, filename, <<Acc/binary, "%0D">>);
-escape(<<$\n, Rest/binary>>, filename, Acc) ->
-    escape(Rest, filename, <<Acc/binary, "%0A">>);
-escape(<<C, Rest/binary>>, Kind, Acc) ->
-    escape(Rest, Kind, <<Acc/binary, C>>);
-escape(<<>>, _Kind, Acc) ->
-    Acc.
+-spec escape_special(binary(), name | filename) -> iodata().
+escape_special(<<$", Rest/binary>>, Kind) ->
+    [<<"%22">>, escape(Rest, Kind)];
+escape_special(<<"\r\n", Rest/binary>>, name) ->
+    [<<?CRLF_ESCAPED>>, escape(Rest, name)];
+escape_special(<<C, Rest/binary>>, name) when C =:= $\r; C =:= $\n ->
+    [<<?CRLF_ESCAPED>>, escape(Rest, name)];
+escape_special(<<$\r, Rest/binary>>, filename) ->
+    [<<"%0D">>, escape(Rest, filename)];
+escape_special(<<$\n, Rest/binary>>, filename) ->
+    [<<"%0A">>, escape(Rest, filename)].
 
 -spec first_special(binary(), non_neg_integer()) -> non_neg_integer() | none.
 first_special(<<C, _/binary>>, Pos) when C =:= $"; C =:= $\r; C =:= $\n ->
@@ -167,16 +180,18 @@ first_special(<<>>, _Pos) ->
 
 -spec form_data_params([{binary(), binary()}]) ->
     {ok, #{name := binary(), filename => binary()}}
-    | {error, missing_name | duplicate_parameter}.
+    | {error, missing_name | duplicate_parameter | extended_filename}.
 form_data_params(Params) ->
     Names = [Value || {<<"name">>, Value} <- Params],
     Filenames = [Value || {<<"filename">>, Value} <- Params],
-    case {Names, Filenames} of
-        {[_, _ | _], _} -> {error, duplicate_parameter};
-        {_, [_, _ | _]} -> {error, duplicate_parameter};
-        {[], _} -> {error, missing_name};
-        {[Name], []} -> {ok, #{name => Name}};
-        {[Name], [Filename]} -> {ok, #{name => Name, filename => Filename}}
+    Extended = [Value || {<<"filename*">>, Value} <- Params],
+    case {Names, Filenames, Extended} of
+        {[_, _ | _], _, _} -> {error, duplicate_parameter};
+        {_, [_, _ | _], _} -> {error, duplicate_parameter};
+        {[], _, _} -> {error, missing_name};
+        {[Name], [], []} -> {ok, #{name => Name}};
+        {[_Name], [], [_ | _]} -> {error, extended_filename};
+        {[Name], [Filename], _} -> {ok, #{name => Name, filename => Filename}}
     end.
 
 -doc """
@@ -188,7 +203,7 @@ The `content-disposition` field of a part with this name, and its
 -spec headers(Name :: binary(), form_opts()) ->
     {ok, nhttp_lib:headers()} | {error, nhttp_multipart:field_error()}.
 headers(Name, Opts) ->
-    Disposition = disposition(escape(Name, name), Opts),
+    Disposition = disposition(Name, Opts),
     Fields = [{<<"content-disposition">>, Disposition} | content_type_field(Opts)],
     case invalid_value(Fields) of
         none -> {ok, Fields};

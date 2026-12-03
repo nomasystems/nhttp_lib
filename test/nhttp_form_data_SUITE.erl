@@ -43,7 +43,7 @@ groups() ->
             part_trailing_backslash_is_refused,
             part_raw_utf8_filename,
             part_filename_star_is_ignored,
-            part_filename_star_alone_gives_no_filename,
+            part_filename_star_alone_is_refused,
             part_empty_name,
             part_empty_filename,
             part_repeated_name,
@@ -228,10 +228,20 @@ part_filename_star_is_ignored(_Config) ->
         part(<<"form-data; name=\"f\"; filename=\"a.txt\"; filename*=UTF-8''x.txt">>)
     ).
 
-part_filename_star_alone_gives_no_filename(_Config) ->
+%% A caller that keys an upload on `filename` must not read this part as a
+%% plain field. RFC 7578 Section 4.2 forbids `filename*`.
+part_filename_star_alone_is_refused(_Config) ->
     ?assertEqual(
-        {ok, #{name => <<"f">>, content_type => <<"text/plain">>}},
+        {error, extended_filename},
+        part(<<"form-data; name=\"f\"; filename*=UTF-8''x.txt">>)
+    ),
+    ?assertEqual(
+        {error, extended_filename},
         part(<<"form-data; name=\"f\"; filename*=UTF-8''x.txt; filename*=UTF-8''y.txt">>)
+    ),
+    ?assertEqual(
+        {error, extended_filename},
+        part(<<"form-data; FILENAME*=UTF-8''x.txt; name=f">>)
     ).
 
 part_empty_name(_Config) ->

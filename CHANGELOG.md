@@ -9,27 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `nhttp_multipart:boundary/1` reads the boundary of a `multipart/*` media
-  type (RFC 2046 Section 5.1.1). It refuses a missing, a repeated and an
-  invalid boundary.
+- `nhttp_multipart:boundary/1` reads the boundary from a `multipart/*`
+  `Content-Type` field value (RFC 2046 Section 5.1.1). It refuses a missing,
+  a repeated and an invalid boundary, and a boundary whose quoted-string
+  holds a quoted-pair.
 - `nhttp_form_data:parse_content_disposition/1` parses a
   `Content-Disposition` field value (RFC 2183 Section 2).
   `nhttp_form_data:part/1` reads the name, the filename and the content
   type of one `multipart/form-data` part (RFC 7578). It refuses a repeated
-  `name` or `filename` parameter and ignores `filename*`.
+  `name` or `filename` parameter. It refuses a part with `filename*` and no
+  `filename` with `extended_filename`, and it ignores `filename*` when
+  `filename` is present.
 - `nhttp_multipart:decoder/2`, `decode/2` and `finish/1` decode a `multipart/*`
   body incrementally (RFC 2046 Section 5.1.1). A body event above 64 octets
   is a sub-binary of the input, so the decoder does not copy a large body.
-  The decoder accepts transport padding. It refuses a bare LF and a
-  delimiter that is the prefix of a line. It takes the limits
-  `max_header_size`, `max_headers_count` and `max_parts`.
+  The decoder accepts transport padding. It refuses a bare LF, `LF--B`
+  without a CR before it, a delimiter that is the prefix of a line, and
+  octets other than padding and CRLF after the close-delimiter. A body is
+  valid only when `finish/1` returns `ok`. The decoder takes the limits
+  `max_header_size`, `max_headers_count` and `max_parts`, and `decoder/2`
+  refuses an unknown key or an invalid value with `{invalid_limit, Key}`.
 - `nhttp_multipart:encode/2` writes a `multipart/*` body (RFC 2046 Section
   5.1.1). `part_head/3` and `close/1` write the octets around each body for a
   caller that sends the bodies itself, and `encoded_size/2` gives the size of
   the body for a `Content-Length`. The encoder refuses a part header name that
-  is not a lowercase token and a value that holds a control octet. An empty
-  list of parts is `no_parts`. `boundary/0` gives 32 random token octets, and
-  `content_type/2` gives the `Content-Type` field value.
+  is not a lowercase token, a value that holds a control octet, and a
+  boundary that `boundary/1` refuses. An empty list of parts is `no_parts`.
+  `new_boundary/0` gives 32 random token octets, and `content_type/2` gives
+  the `Content-Type` field value. It refuses a subtype that is not a token.
 - `nhttp_form_data:headers/2` writes the `content-disposition` and the
   `content-type` fields of one part with the escapes of the WHATWG form
   submission algorithm. CR, LF and `"` in a name or a filename become `%0D`,

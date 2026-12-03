@@ -121,19 +121,18 @@ prop_encoded_size() ->
         )
     ).
 
-%% A boundary from `boundary/0` passes `boundary/1` through `content_type/2`.
+%% A boundary from `new_boundary/0` passes `boundary/1` through
+%% `content_type/2`.
 -spec prop_boundary_is_valid() -> triq:property().
 prop_boundary_is_valid() ->
     ?FORALL(
         _Seed,
         int(),
         begin
-            Boundary = nhttp_multipart:boundary(),
-            {ok, MediaType} = nhttp_media_type:parse(
-                nhttp_multipart:content_type(<<"form-data">>, Boundary)
-            ),
+            Boundary = nhttp_multipart:new_boundary(),
+            {ok, ContentType} = nhttp_multipart:content_type(<<"form-data">>, Boundary),
             byte_size(Boundary) =:= 32 andalso
-                nhttp_multipart:boundary(MediaType) =:= {ok, Boundary}
+                nhttp_multipart:boundary(ContentType) =:= {ok, Boundary}
         end
     ).
 
@@ -212,16 +211,19 @@ header_gen() ->
         {list_to_binary(Name), string:trim(list_to_binary(Value), both, " \t")}
     ).
 
-%% Octets that hold prefixes of the delimiter, cut so that the delimiter itself
-%% never appears.
+%% Octets that hold prefixes of the delimiter, cut so that neither the delimiter
+%% nor `\n--B` appears.
 -spec octets_gen(binary()) -> triq_dom:domain().
 octets_gen(Boundary) ->
     Delimiter = <<"\r\n--", Boundary/binary>>,
-    Prefixes = [binary:part(Delimiter, 0, N) || N <- lists:seq(1, byte_size(Delimiter) - 1)],
+    Prefixes = [
+        binary:part(Delimiter, From, N - From)
+     || From <- [0, 1], N <- lists:seq(From + 1, byte_size(Delimiter) - 1)
+    ],
     Fragment = frequency([
         {3, octets_gen()},
         {3, elements(Prefixes)},
-        {1, elements([<<"--", Boundary/binary>>, <<"\r">>, <<"\n">>, <<"-">>])}
+        {1, elements([<<"--", Boundary/binary>>, <<"\n--", Boundary/binary>>, <<"\r">>, <<"\n">>, <<"-">>])}
     ]),
     ?LET(Fragments, upto(?MAX_FRAGMENTS, Fragment), cut(iolist_to_binary(Fragments), Delimiter)).
 
@@ -258,11 +260,13 @@ preamble(<<>>) -> [];
 preamble(Preamble) -> [Preamble, "\r\n"].
 
 %% The decoder reads a virtual CRLF before a preamble and before a body, so
-%% the delimiter is cut in `CRLF` followed by the octets.
+%% `\n--B` is cut in `CRLF` followed by the octets. A match with CR before
+%% it is a delimiter, and one without is `bare_lf`.
 -spec cut(binary(), binary()) -> binary().
-cut(Octets, <<"\r\n", Dash/binary>> = Delimiter) ->
+cut(Octets, <<"\r", LfDelimiter/binary>>) ->
+    <<"\n", Dash/binary>> = LfDelimiter,
     <<"\r\n", Cut/binary>> =
-        binary:replace(<<"\r\n", Octets/binary>>, Delimiter, <<"\r\nx", Dash/binary>>, [global]),
+        binary:replace(<<"\r\n", Octets/binary>>, LfDelimiter, <<"\nx", Dash/binary>>, [global]),
     Cut.
 
 -spec size_of({ok, iodata()} | {error, nhttp_multipart:encode_error()}) ->

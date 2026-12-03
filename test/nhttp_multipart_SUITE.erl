@@ -21,6 +21,7 @@ all() ->
         {group, decoder},
         {group, decode},
         {group, delimiter},
+        {group, close},
         {group, part_headers},
         {group, limits},
         {group, finish},
@@ -43,13 +44,18 @@ groups() ->
             non_bchar_octet,
             missing_boundary,
             repeated_boundary,
+            quoted_pair_in_boundary,
+            invalid_media_type,
             not_multipart,
             any_multipart_subtype,
             type_and_name_fold_case
         ]},
         {decoder, [parallel], [
             decoder_checks_boundary,
-            decoder_accepts_seventy_octet_boundary
+            decoder_accepts_seventy_octet_boundary,
+            decoder_accepts_limits,
+            decoder_refuses_limit_value,
+            decoder_refuses_unknown_limit
         ]},
         {decode, [parallel], [
             one_part,
@@ -58,6 +64,7 @@ groups() ->
             preamble,
             preamble_of_empty_lines,
             boundary_mid_line_in_preamble,
+            bare_lf_before_boundary_in_preamble,
             epilogue,
             part_without_headers,
             part_without_body,
@@ -68,7 +75,8 @@ groups() ->
             other_boundary_in_body,
             boundary_mid_line_in_body,
             cr_before_delimiter,
-            bare_lf_before_boundary_is_data,
+            bare_lf_before_boundary_in_body,
+            bare_lf_before_inner_delimiter,
             body_slices_hold_the_input,
             two_body_events_at_most,
             epilogue_is_discarded_after_done
@@ -85,6 +93,18 @@ groups() ->
             bare_lf_after_first_boundary,
             bare_lf_after_padding,
             bare_lf_after_inner_boundary
+        ]},
+        {close, [parallel], [
+            close_alone,
+            close_then_padding,
+            close_then_crlf_and_epilogue,
+            close_then_junk,
+            close_then_dash,
+            close_then_bare_lf,
+            close_then_padding_and_junk,
+            close_then_cr_and_junk,
+            close_then_cr_at_end,
+            close_padding_over_limit
         ]},
         {part_headers, [parallel], [
             header_names_are_lowercase,
@@ -117,7 +137,8 @@ groups() ->
             finish_inside_headers,
             finish_inside_body,
             finish_inside_delimiter,
-            finish_after_done
+            finish_after_done,
+            finish_after_close_padding
         ]},
         {vectors, [parallel], [
             vector_chrome_158_form,
@@ -142,9 +163,15 @@ groups() ->
             part_head_refuses_value,
             part_head_refuses_name,
             encode_refuses_invalid_field,
-            boundary_is_random_token,
+            new_boundary_is_random_token,
             content_type_token_boundary,
             content_type_quoted_boundary,
+            content_type_refuses_subtype,
+            content_type_refuses_boundary,
+            part_head_refuses_boundary,
+            close_refuses_boundary,
+            encode_refuses_boundary,
+            encoded_size_refuses_boundary,
             encode_equals_chrome_158_form,
             encode_equals_firefox_161_form,
             encode_equals_curl_8_23_form
@@ -228,6 +255,30 @@ repeated_boundary(_Config) ->
     ?assertEqual({error, invalid_boundary}, boundary(<<"multipart/mixed;boundary=a;boundary=a">>)),
     ?assertEqual({error, invalid_boundary}, boundary(<<"multipart/mixed;boundary=a;Boundary=b">>)).
 
+%% No `bchar` needs a quoted-pair, so a boundary that holds one does not come
+%% from a conforming sender. Go `mime/multipart` keeps the backslash.
+quoted_pair_in_boundary(_Config) ->
+    ?assertEqual(
+        {error, invalid_boundary}, boundary(<<"multipart/form-data; boundary=\"a\\b\"">>)
+    ),
+    ?assertEqual({error, invalid_boundary}, boundary(<<"multipart/mixed; boundary=\"\\a\"">>)),
+    ?assertEqual({ok, <<"a b">>}, boundary(<<"multipart/mixed; boundary=\"a b\"">>)),
+    ?assertEqual(
+        {ok, <<"ab">>}, boundary(<<"multipart/mixed; x=\"\\q\"; boundary=\"ab\"">>)
+    ).
+
+invalid_media_type(_Config) ->
+    lists:foreach(
+        fun(Value) -> ?assertEqual({error, invalid_media_type}, boundary(Value), Value) end,
+        [
+            <<>>,
+            <<"multipart">>,
+            <<"multipart/form-data; boundary">>,
+            <<"multipart/form-data; boundary=\"ab">>,
+            <<"multipart/form-data\r\nx: y; boundary=ab">>
+        ]
+    ).
+
 not_multipart(_Config) ->
     ?assertEqual({error, not_multipart}, boundary(<<"text/plain">>)),
     ?assertEqual({error, not_multipart}, boundary(<<"text/plain;boundary=abc">>)),
@@ -262,6 +313,37 @@ decoder_accepts_seventy_octet_boundary(_Config) ->
     ?assertEqual(
         {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
         run(B, <<"--", B/binary, "\r\n\r\nx\r\n--", B/binary, "--">>, #{})
+    ).
+
+decoder_accepts_limits(_Config) ->
+    Limits = #{max_header_size => 1, max_headers_count => infinity, max_parts => 1000},
+    ?assertMatch({ok, _}, nhttp_multipart:decoder(<<"bnd">>, Limits)).
+
+decoder_refuses_limit_value(_Config) ->
+    lists:foreach(
+        fun({Key, Value}) ->
+            ?assertEqual(
+                {error, {invalid_limit, Key}},
+                nhttp_multipart:decoder(<<"bnd">>, #{Key => Value}),
+                {Key, Value}
+            )
+        end,
+        [
+            {max_parts, none},
+            {max_parts, 0},
+            {max_header_size, -1},
+            {max_headers_count, 1.5},
+            {max_header_size, <<"8192">>}
+        ]
+    ).
+
+decoder_refuses_unknown_limit(_Config) ->
+    ?assertEqual(
+        {error, {invalid_limit, max_part}}, nhttp_multipart:decoder(<<"bnd">>, #{max_part => 1})
+    ),
+    ?assertEqual(
+        {error, {invalid_limit, <<"max_parts">>}},
+        nhttp_multipart:decoder(<<"bnd">>, #{max_parts => 1, <<"max_parts">> => 1})
     ).
 
 %%%-----------------------------------------------------------------------------
@@ -381,11 +463,37 @@ cr_before_delimiter(_Config) ->
         run(<<"--bnd\r\n\r\n\r\r\r\r\n--bnd--">>)
     ).
 
-bare_lf_before_boundary_is_data(_Config) ->
+%% A parser that splits on a bare LF before `--B` reads a part here that a
+%% CRLF-only parser reads as data, so `\n--B` is neither.
+bare_lf_before_boundary_in_body(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\r\nx\n--bnd--\r\n--bnd--">>)),
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\r\n\n--bnd\r\n\r\ny\r\n--bnd--">>)),
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\r\nx\r\n-\n--bndx\r\n--bnd--">>)).
+
+bare_lf_before_inner_delimiter(_Config) ->
     ?assertEqual(
-        {ok, [{headers, []}, {body, <<"x\n--bnd--">>}, end_of_part, done]},
-        run(<<"--bnd\r\n\r\nx\n--bnd--\r\n--bnd--">>)
+        {error, bare_lf},
+        run(
+            <<"B">>,
+            <<
+                "--B\r\ncd: a\r\n\r\nx\n--B\r\ncd: evil\r\n\r\n"
+                "payload\r\n--B--\r\n"
+            >>,
+            #{}
+        )
     ).
+
+bare_lf_before_boundary_in_preamble(_Config) ->
+    ?assertEqual(
+        {error, bare_lf},
+        run(
+            <<"B">>,
+            <<"x\n--B\r\ncd: a\r\n\r\nA\r\n--B\r\ncd: b\r\n\r\nB\r\n--B--\r\n">>,
+            #{}
+        )
+    ),
+    ?assertEqual({error, bare_lf}, run(<<"\n--bnd\r\n\r\nx\r\n--bnd--">>)),
+    ?assertEqual({error, bare_lf}, run(<<"pre\r\n\n--bndx">>)).
 
 body_slices_hold_the_input(_Config) ->
     Payload = binary:copy(<<"0123456789abcdef">>, 4096),
@@ -412,7 +520,7 @@ two_body_events_at_most(_Config) ->
 
 epilogue_is_discarded_after_done(_Config) ->
     {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{}),
-    {ok, [done], D1} = nhttp_multipart:decode(<<"--bnd--">>, D0),
+    {ok, [done], D1} = nhttp_multipart:decode(<<"--bnd--\r\n">>, D0),
     {ok, [], D2} = nhttp_multipart:decode(<<"garbage\r\n--bnd\r\n\r\nx\r\n--bnd--">>, D1),
     {ok, [], D3} = nhttp_multipart:decode(<<"\n\r\0">>, D2),
     ?assertEqual(ok, nhttp_multipart:finish(D3)).
@@ -474,6 +582,70 @@ bare_lf_after_padding(_Config) ->
 
 bare_lf_after_inner_boundary(_Config) ->
     ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\r\nx\r\n--bnd\n\r\ny\r\n--bnd--">>)).
+
+%%%-----------------------------------------------------------------------------
+%%% CLOSE
+%%%-----------------------------------------------------------------------------
+
+%% RFC 2046 Section 5.1.1:
+%% `close-delimiter transport-padding [CRLF epilogue]`.
+close_alone(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd--">>)
+    ).
+
+close_then_padding(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd-- \t">>)
+    ),
+    ?assertEqual({ok, [done]}, run(<<"--bnd--\t\t ">>)).
+
+close_then_crlf_and_epilogue(_Config) ->
+    ?assertEqual(
+        {ok, [{headers, []}, {body, <<"x">>}, end_of_part, done]},
+        run(<<"--bnd\r\n\r\nx\r\n--bnd--\r\nepilogue\n\r--bnd--x">>)
+    ).
+
+close_then_junk(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bnd--junk">>)),
+    ?assertEqual(
+        {error, invalid_delimiter},
+        run(
+            <<"B">>,
+            <<
+                "--B\r\n\r\nx\r\n--B--x\r\n--B\r\ncd: evil\r\n\r\n"
+                "p\r\n--B--\r\n"
+            >>,
+            #{}
+        )
+    ).
+
+close_then_dash(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bnd---">>)),
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bnd---\r\n">>)).
+
+close_then_bare_lf(_Config) ->
+    ?assertEqual({error, bare_lf}, run(<<"--bnd\r\n\r\nx\r\n--bnd--\n">>)),
+    ?assertEqual({error, bare_lf}, run(<<"--bnd-- \nepilogue">>)).
+
+close_then_padding_and_junk(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd\r\n\r\nx\r\n--bnd-- \tx\r\n">>)).
+
+close_then_cr_and_junk(_Config) ->
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd--\rx">>)),
+    ?assertEqual({error, invalid_delimiter}, run(<<"--bnd--\r\r\n">>)).
+
+close_then_cr_at_end(_Config) ->
+    ?assertEqual({error, truncated}, run(<<"--bnd\r\n\r\nx\r\n--bnd--\r">>)),
+    ?assertEqual({error, truncated}, run(<<"--bnd-- \r">>)).
+
+%% The padding after `--` counts toward `max_header_size`, as the padding
+%% after a delimiter does.
+close_padding_over_limit(_Config) ->
+    ?assertEqual({ok, [done]}, run(<<"--bnd--   \r\n">>, #{max_header_size => 3})),
+    ?assertEqual({error, header_too_large}, run(<<"--bnd--    \r\n">>, #{max_header_size => 3})).
 
 %%%-----------------------------------------------------------------------------
 %%% PART HEADERS
@@ -644,6 +816,15 @@ finish_after_done(_Config) ->
     {ok, [done], D1} = nhttp_multipart:decode(<<"--bnd--">>, D0),
     ?assertEqual(ok, nhttp_multipart:finish(D1)).
 
+finish_after_close_padding(_Config) ->
+    {ok, D0} = nhttp_multipart:decoder(<<"bnd">>, #{}),
+    {ok, [done], D1} = nhttp_multipart:decode(<<"--bnd-- ">>, D0),
+    ?assertEqual(ok, nhttp_multipart:finish(D1)),
+    {ok, [], D2} = nhttp_multipart:decode(<<"\r">>, D1),
+    ?assertEqual({error, truncated}, nhttp_multipart:finish(D2)),
+    {ok, [], D3} = nhttp_multipart:decode(<<"\n">>, D2),
+    ?assertEqual(ok, nhttp_multipart:finish(D3)).
+
 %%%-----------------------------------------------------------------------------
 %%% VECTORS
 %%%-----------------------------------------------------------------------------
@@ -747,7 +928,8 @@ part_head_positions(_Config) ->
     ?assertEqual(<<"\r\n--bnd\r\na: 1\r\n\r\n">>, iolist_to_binary(Next)).
 
 close_octets(_Config) ->
-    ?assertEqual(<<"\r\n--bnd--\r\n">>, iolist_to_binary(nhttp_multipart:close(<<"bnd">>))).
+    {ok, Close} = nhttp_multipart:close(<<"bnd">>),
+    ?assertEqual(<<"\r\n--bnd--\r\n">>, iolist_to_binary(Close)).
 
 %% RFC 9110 Section 5.5: a field value holds no CR, LF, NUL or other control
 %% octet except HTAB, and no SP or HTAB at its edges.
@@ -803,22 +985,23 @@ encode_refuses_invalid_field(_Config) ->
         nhttp_multipart:encoded_size(<<"bnd">>, [{[], 2}, {Bad, 1}])
     ).
 
-boundary_is_random_token(_Config) ->
-    Boundaries = [nhttp_multipart:boundary() || _ <- lists:seq(1, 100)],
+new_boundary_is_random_token(_Config) ->
+    Boundaries = [nhttp_multipart:new_boundary() || _ <- lists:seq(1, 100)],
     ?assertEqual(100, length(lists:usort(Boundaries))),
     lists:foreach(
         fun(B) ->
             ?assertEqual(32, byte_size(B)),
             ?assert(nhttp_headers:is_token(B), B),
             ?assertEqual(<<>>, <<<<C>> || <<C>> <= B, not is_base64url(C)>>, B),
-            ?assertEqual({ok, B}, boundary(nhttp_multipart:content_type(<<"form-data">>, B)))
+            {ok, ContentType} = nhttp_multipart:content_type(<<"form-data">>, B),
+            ?assertEqual({ok, B}, boundary(ContentType))
         end,
         Boundaries
     ).
 
 content_type_token_boundary(_Config) ->
     ?assertEqual(
-        <<"multipart/form-data; boundary=abc">>,
+        {ok, <<"multipart/form-data; boundary=abc">>},
         nhttp_multipart:content_type(<<"form-data">>, <<"abc">>)
     ).
 
@@ -827,11 +1010,88 @@ content_type_token_boundary(_Config) ->
 content_type_quoted_boundary(_Config) ->
     lists:foreach(
         fun(B) ->
-            ContentType = nhttp_multipart:content_type(<<"mixed">>, B),
+            {ok, ContentType} = nhttp_multipart:content_type(<<"mixed">>, B),
             ?assertEqual(<<"multipart/mixed; boundary=\"", B/binary, "\"">>, ContentType),
             ?assertEqual({ok, B}, boundary(ContentType))
         end,
         [<<"a b">>, <<"a(b)">>, <<"a,b">>, <<"a/b:c=d?">>]
+    ).
+
+content_type_refuses_subtype(_Config) ->
+    lists:foreach(
+        fun(Subtype) ->
+            ?assertEqual(
+                {error, invalid_subtype},
+                nhttp_multipart:content_type(Subtype, <<"bnd">>),
+                Subtype
+            )
+        end,
+        [<<>>, <<"form-data\r\nX: y">>, <<"form data">>, <<"mixed;a=b">>, <<"a/b">>]
+    ).
+
+content_type_refuses_boundary(_Config) ->
+    lists:foreach(
+        fun(Boundary) ->
+            ?assertEqual(
+                {error, invalid_boundary},
+                nhttp_multipart:content_type(<<"mixed">>, Boundary),
+                Boundary
+            )
+        end,
+        invalid_boundaries()
+    ).
+
+part_head_refuses_boundary(_Config) ->
+    lists:foreach(
+        fun(Boundary) ->
+            ?assertEqual(
+                {error, invalid_boundary},
+                nhttp_multipart:part_head(Boundary, first, []),
+                Boundary
+            ),
+            ?assertEqual(
+                {error, invalid_boundary},
+                nhttp_multipart:part_head(Boundary, next, [{<<"a">>, <<"1">>}]),
+                Boundary
+            )
+        end,
+        invalid_boundaries()
+    ).
+
+close_refuses_boundary(_Config) ->
+    lists:foreach(
+        fun(Boundary) ->
+            ?assertEqual({error, invalid_boundary}, nhttp_multipart:close(Boundary), Boundary)
+        end,
+        invalid_boundaries()
+    ).
+
+encode_refuses_boundary(_Config) ->
+    lists:foreach(
+        fun(Boundary) ->
+            ?assertEqual(
+                {error, invalid_boundary},
+                nhttp_multipart:encode(Boundary, [{[], <<"x">>}]),
+                Boundary
+            ),
+            ?assertEqual({error, invalid_boundary}, nhttp_multipart:encode(Boundary, []), Boundary)
+        end,
+        invalid_boundaries()
+    ).
+
+encoded_size_refuses_boundary(_Config) ->
+    lists:foreach(
+        fun(Boundary) ->
+            ?assertEqual(
+                {error, invalid_boundary},
+                nhttp_multipart:encoded_size(Boundary, [{[], 1}]),
+                Boundary
+            ),
+            ?assertEqual(
+                {error, invalid_boundary}, nhttp_multipart:encoded_size(Boundary, []), Boundary
+            )
+        end,
+        invalid_boundaries()
     ).
 
 encode_equals_chrome_158_form(_Config) ->
@@ -850,6 +1110,9 @@ encode_equals_curl_8_23_form(_Config) ->
 encode(Boundary, Parts) ->
     {ok, Wire} = nhttp_multipart:encode(Boundary, Parts),
     iolist_to_binary(Wire).
+
+invalid_boundaries() ->
+    [<<>>, <<"ab ">>, binary:copy(<<"a">>, 71), <<"a\rb">>, <<"a\r\n--x">>, <<"a\nb">>, <<"a\"b">>].
 
 is_base64url(C) ->
     (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse
@@ -1031,5 +1294,4 @@ find_project_root(Dir) ->
     end.
 
 boundary(ContentType) ->
-    {ok, MediaType} = nhttp_media_type:parse(ContentType),
-    nhttp_multipart:boundary(MediaType).
+    nhttp_multipart:boundary(ContentType).

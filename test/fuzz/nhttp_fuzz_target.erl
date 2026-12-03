@@ -443,8 +443,9 @@ the input. Without limits, both runs must give the same events and the same
 reason. The decoder with limits is checked for its shapes only, because a limit
 can stop an incomplete block before its first invalid octet arrives. The events
 of each run follow `(headers, body*, end_of_part)*`, then `done`, and no
-`{body, <<>>}` appears. `parsed` is a run that reached `done`, `incomplete` is
-`{error, truncated}` from `finish/1`.
+`{body, <<>>}` appears. `parsed` is a run that `finish/1` accepts, `incomplete` is
+`{error, truncated}` from `finish/1`. An `incomplete` run ends after `done` only
+when a CR of the close line waits for its LF.
 
 A run that reached `done` is encoded again with `encode/2` and the boundary
 that the decoder used, and the new octets must decode to the same events. A
@@ -589,7 +590,8 @@ multipart_feed([Chunk | Chunks], Dec, Acc) ->
 multipart_events(Outcome, Events) ->
     case {Outcome, multipart_parts(Events)} of
         {parsed, done} -> {ok, {parsed, multipart_collapse(Events)}};
-        {incomplete, open} -> {ok, {incomplete, multipart_collapse(Events)}};
+        {incomplete, Shape} when Shape =:= open; Shape =:= done ->
+            {ok, {incomplete, multipart_collapse(Events)}};
         {_, _} -> {error, {bad_value_shape, {Outcome, Events}}}
     end.
 
