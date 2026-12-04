@@ -26,6 +26,7 @@ lowercasing of `lower_field_name/1`.
 """.
 
 -include("nhttp_ascii.hrl").
+
 -compile(
     {inline, [to_lower/1, is_tchar/1, lower_field_name/1, validate_field_name/1]}
 ).

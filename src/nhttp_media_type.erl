@@ -19,13 +19,22 @@ The parser follows the grammar exactly. It accepts no whitespace around
 than the OWS around a `;`.
 """.
 
+%%%-----------------------------------------------------------------------------
+%% API - PARSING
+%%%-----------------------------------------------------------------------------
 -export([
     content_type/1,
     parse/1
 ]).
 
+%%%-----------------------------------------------------------------------------
+%% API - SHARED PARSERS
+%%%-----------------------------------------------------------------------------
 -export([parse_marked/1, parse_token_parameters/1]).
 
+%%%-----------------------------------------------------------------------------
+%% TYPE EXPORTS
+%%%-----------------------------------------------------------------------------
 -export_type([
     content_type_error/0,
     mark/0,
@@ -33,6 +42,9 @@ than the OWS around a `;`.
     media_type/0
 ]).
 
+%%%-----------------------------------------------------------------------------
+%% TYPES
+%%%-----------------------------------------------------------------------------
 -type media_type() :: #{
     type := binary(),
     subtype := binary(),
@@ -51,6 +63,9 @@ than the OWS around a `;`.
     params := [{binary(), binary(), mark()}]
 }.
 
+%%%-----------------------------------------------------------------------------
+%% PARSING
+%%%-----------------------------------------------------------------------------
 -doc """
 Parse the `content-type` field of `Headers`.
 
@@ -68,6 +83,39 @@ content_type(Headers) ->
         [_, _ | _] -> {error, invalid_content_type}
     end.
 
+-doc "Parse a media type into its normal form.".
+-spec parse(binary()) -> {ok, media_type()} | {error, invalid_media_type}.
+parse(Bin) ->
+    case media_type(Bin) of
+        {ok, Type, Subtype, Params} ->
+            {ok, #{type => Type, subtype => Subtype, params => unmark(Params)}};
+        error ->
+            {error, invalid_media_type}
+    end.
+
+%%%-----------------------------------------------------------------------------
+%% SHARED PARSERS
+%%%-----------------------------------------------------------------------------
+-doc false.
+-spec parse_marked(binary()) -> {ok, marked_media_type()} | {error, invalid_media_type}.
+parse_marked(Bin) ->
+    case media_type(Bin) of
+        {ok, Type, Subtype, Params} -> {ok, #{type => Type, subtype => Subtype, params => Params}};
+        error -> {error, invalid_media_type}
+    end.
+
+-doc false.
+-spec parse_token_parameters(binary()) ->
+    {ok, binary(), [{binary(), binary()}]} | {error, invalid_token_parameters}.
+parse_token_parameters(Bin) ->
+    case token_parameters(Bin) of
+        {ok, Token, Params} -> {ok, Token, unmark(Params)};
+        error -> {error, invalid_token_parameters}
+    end.
+
+%%%-----------------------------------------------------------------------------
+%% INTERNAL FUNCTIONS
+%%%-----------------------------------------------------------------------------
 -spec content_type_value({ok, media_type()} | {error, invalid_media_type}) ->
     {ok, media_type()} | {error, invalid_content_type}.
 content_type_value({ok, MediaType}) -> {ok, MediaType};
@@ -117,33 +165,6 @@ params(Bin, Acc) ->
     case skip_ows(Bin) of
         <<$;, Rest/binary>> -> param(skip_ows(Rest), Acc);
         _ -> error
-    end.
-
--doc "Parse a media type into its normal form.".
--spec parse(binary()) -> {ok, media_type()} | {error, invalid_media_type}.
-parse(Bin) ->
-    case media_type(Bin) of
-        {ok, Type, Subtype, Params} ->
-            {ok, #{type => Type, subtype => Subtype, params => unmark(Params)}};
-        error ->
-            {error, invalid_media_type}
-    end.
-
--doc false.
--spec parse_marked(binary()) -> {ok, marked_media_type()} | {error, invalid_media_type}.
-parse_marked(Bin) ->
-    case media_type(Bin) of
-        {ok, Type, Subtype, Params} -> {ok, #{type => Type, subtype => Subtype, params => Params}};
-        error -> {error, invalid_media_type}
-    end.
-
--doc false.
--spec parse_token_parameters(binary()) ->
-    {ok, binary(), [{binary(), binary()}]} | {error, invalid_token_parameters}.
-parse_token_parameters(Bin) ->
-    case token_parameters(Bin) of
-        {ok, Token, Params} -> {ok, Token, unmark(Params)};
-        error -> {error, invalid_token_parameters}
     end.
 
 -spec quoted(binary(), binary(), mark()) -> {ok, binary(), mark(), binary()} | error.

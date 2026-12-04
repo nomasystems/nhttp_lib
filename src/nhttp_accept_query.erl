@@ -28,19 +28,36 @@ media type with an equal value. A `charset` value compares without case (RFC
 9110 Section 8.3.2), every other value with case.
 """.
 
+%%%-----------------------------------------------------------------------------
+%% API - PARSING
+%%%-----------------------------------------------------------------------------
 -export([
-    allows/2,
-    encode/1,
     parse/1,
     parse_value/1
 ]).
 
+%%%-----------------------------------------------------------------------------
+%% API - ENCODING
+%%%-----------------------------------------------------------------------------
+-export([encode/1]).
+
+%%%-----------------------------------------------------------------------------
+%% API - MATCHING
+%%%-----------------------------------------------------------------------------
+-export([allows/2]).
+
+%%%-----------------------------------------------------------------------------
+%% TYPE EXPORTS
+%%%-----------------------------------------------------------------------------
 -export_type([
     encode_error/0,
     media_range/0,
     parse_error/0
 ]).
 
+%%%-----------------------------------------------------------------------------
+%% TYPES
+%%%-----------------------------------------------------------------------------
 -type media_range() :: nhttp_media_type:media_type().
 
 -type parse_error() ::
@@ -57,24 +74,37 @@ media type with an equal value. A `charset` value compares without case (RFC
 
 -type sf_member() :: {binary(), [{binary(), binary()}]}.
 
+%%%-----------------------------------------------------------------------------
+%% MACROS
+%%%-----------------------------------------------------------------------------
 -define(SF_JOIN, <<", ">>).
 
+%%%-----------------------------------------------------------------------------
+%% PARSING
+%%%-----------------------------------------------------------------------------
 -doc """
-True iff a range of `Ranges` matches `MediaType`. `*/*` matches any type,
-`type/*` any subtype of `type`, and any other range its own type and
-subtype. Names compare without case.
+Parse every `accept-query` field line of `Headers`.
+
+The field lines join with `", "` before the parse (RFC 9651 Section 4.2). The
+lookup is exact on the lowercase name, the form that every codec of this
+library gives. An absent field gives `{ok, []}`.
 """.
--spec allows(nhttp_media_type:media_type(), [media_range()]) -> boolean().
-allows(_MediaType, []) ->
-    false;
-allows(MediaType, [Range | Ranges]) ->
-    matches(MediaType, Range) orelse allows(MediaType, Ranges).
+-spec parse(nhttp_lib:headers()) -> {ok, [media_range()]} | {error, parse_error()}.
+parse(Headers) ->
+    parse_value(iolist_to_binary(lists:join(?SF_JOIN, [V || {<<"accept-query">>, V} <- Headers]))).
 
--spec ascii(binary()) -> ok | {error, not_ascii}.
-ascii(<<C, _/binary>>) when C > 16#7F -> {error, not_ascii};
-ascii(<<_, Rest/binary>>) -> ascii(Rest);
-ascii(<<>>) -> ok.
+-doc "Parse one `Accept-Query` field value. An empty value gives `{ok, []}`.".
+-spec parse_value(binary()) -> {ok, [media_range()]} | {error, parse_error()}.
+parse_value(Bin) ->
+    maybe
+        ok ?= ascii(Bin),
+        {ok, Members} ?= sf_list(skip_sp(Bin), byte_size(Bin)),
+        media_ranges(Members, [])
+    end.
 
+%%%-----------------------------------------------------------------------------
+%% ENCODING
+%%%-----------------------------------------------------------------------------
 -doc """
 Serialize a non-empty list of media ranges (RFC 9651 Section 4.1.1).
 
@@ -99,90 +129,27 @@ encode([#{type := Type, subtype := Subtype, params := Params} | Ranges], Acc) ->
         encode(Ranges, [[encode_bare(Value), Encoded] | Acc])
     end.
 
--spec encode_bare(binary()) -> iodata().
-encode_bare(Value) ->
-    case is_sf_token(Value) of
-        true -> Value;
-        false -> [$", [escape(C) || <<C>> <= Value], $"]
-    end.
-
--spec encode_params([{binary(), binary()}], [iodata()]) ->
-    {ok, iodata()} | {error, encode_error()}.
-encode_params([], Acc) ->
-    {ok, lists:reverse(Acc)};
-encode_params([{Name, Value} | Params], Acc) ->
-    Key = nhttp_headers:lower_field_name(Name),
-    maybe
-        true ?= is_sf_key(Key) orelse {error, {invalid_parameter_name, Name}},
-        true ?= is_sf_string(Value) orelse {error, {invalid_parameter_value, Value}},
-        encode_params(Params, [[$;, Key, $=, encode_bare(Value)] | Acc])
-    end.
-
--spec escape(byte()) -> byte() | [byte(), ...].
-escape($") -> [$\\, $"];
-escape($\\) -> [$\\, $\\];
-escape(C) -> C.
-
--spec has_param({binary(), binary()}, [{binary(), binary()}]) -> boolean().
-has_param(_Param, []) ->
+%%%-----------------------------------------------------------------------------
+%% MATCHING
+%%%-----------------------------------------------------------------------------
+-doc """
+True iff a range of `Ranges` matches `MediaType`. `*/*` matches any type,
+`type/*` any subtype of `type`, and any other range its own type and
+subtype. Names compare without case.
+""".
+-spec allows(nhttp_media_type:media_type(), [media_range()]) -> boolean().
+allows(_MediaType, []) ->
     false;
-has_param({Name, Value} = Param, [{HaveName, HaveValue} | Have]) ->
-    (nhttp_headers:name_eq(Name, HaveName) andalso value_eq(Name, Value, HaveValue)) orelse
-        has_param(Param, Have).
+allows(MediaType, [Range | Ranges]) ->
+    matches(MediaType, Range) orelse allows(MediaType, Ranges).
 
--spec is_media_range(binary(), binary()) -> boolean().
-is_media_range(<<"*">>, Subtype) ->
-    Subtype =:= <<"*">>;
-is_media_range(Type, Subtype) ->
-    nhttp_headers:is_token(Type) andalso nhttp_headers:is_token(Subtype).
-
--spec is_sf_key(binary()) -> boolean().
-is_sf_key(<<C, _/binary>> = Bin) when C >= $a, C =< $z; C =:= $* ->
-    key_length(Bin, 0) =:= byte_size(Bin);
-is_sf_key(_Bin) ->
-    false.
-
--spec is_sf_key_char(byte()) -> boolean().
-is_sf_key_char(C) when C >= $a, C =< $z; C >= $0, C =< $9 -> true;
-is_sf_key_char($_) -> true;
-is_sf_key_char($-) -> true;
-is_sf_key_char($.) -> true;
-is_sf_key_char($*) -> true;
-is_sf_key_char(_C) -> false.
-
--spec is_sf_string(binary()) -> boolean().
-is_sf_string(<<C, Rest/binary>>) when C >= 16#20, C =< 16#7E ->
-    is_sf_string(Rest);
-is_sf_string(<<_, _/binary>>) ->
-    false;
-is_sf_string(<<>>) ->
-    true.
-
--spec is_sf_token(binary()) -> boolean().
-is_sf_token(<<C, _/binary>> = Bin) when C >= $a, C =< $z; C >= $A, C =< $Z; C =:= $* ->
-    token_length(Bin, 0) =:= byte_size(Bin);
-is_sf_token(_Bin) ->
-    false.
-
--spec is_sf_token_char(byte()) -> boolean().
-is_sf_token_char($:) -> true;
-is_sf_token_char($/) -> true;
-is_sf_token_char(C) -> nhttp_headers:is_tchar(C).
-
--spec key_length(binary(), non_neg_integer()) -> non_neg_integer().
-key_length(<<C, Rest/binary>>, Len) ->
-    case is_sf_key_char(C) of
-        true -> key_length(Rest, Len + 1);
-        false -> Len
-    end;
-key_length(<<>>, Len) ->
-    Len.
-
--spec matches(nhttp_media_type:media_type(), media_range()) -> boolean().
-matches(#{type := Type, subtype := Subtype, params := Have}, #{
-    type := RangeType, subtype := RangeSubtype, params := Want
-}) ->
-    type_matches(Type, Subtype, RangeType, RangeSubtype) andalso params_match(Want, Have).
+%%%-----------------------------------------------------------------------------
+%% INTERNAL - PARSING
+%%%-----------------------------------------------------------------------------
+-spec ascii(binary()) -> ok | {error, not_ascii}.
+ascii(<<C, _/binary>>) when C > 16#7F -> {error, not_ascii};
+ascii(<<_, Rest/binary>>) -> ascii(Rest);
+ascii(<<>>) -> ok.
 
 -spec media_range(
     boolean(), binary(), binary(), [{binary(), binary()}], binary(), [sf_member()], [media_range()]
@@ -212,32 +179,6 @@ media_ranges([{Value, Params} | Members], Acc) ->
 -spec offset(binary(), non_neg_integer()) -> non_neg_integer().
 offset(Rest, Size) ->
     Size - byte_size(Rest).
-
--spec params_match([{binary(), binary()}], [{binary(), binary()}]) -> boolean().
-params_match([], _Have) ->
-    true;
-params_match([Param | Want], Have) ->
-    has_param(Param, Have) andalso params_match(Want, Have).
-
--doc """
-Parse every `accept-query` field line of `Headers`.
-
-The field lines join with `", "` before the parse (RFC 9651 Section 4.2). The
-lookup is exact on the lowercase name, the form that every codec of this
-library gives. An absent field gives `{ok, []}`.
-""".
--spec parse(nhttp_lib:headers()) -> {ok, [media_range()]} | {error, parse_error()}.
-parse(Headers) ->
-    parse_value(iolist_to_binary(lists:join(?SF_JOIN, [V || {<<"accept-query">>, V} <- Headers]))).
-
--doc "Parse one `Accept-Query` field value. An empty value gives `{ok, []}`.".
--spec parse_value(binary()) -> {ok, [media_range()]} | {error, parse_error()}.
-parse_value(Bin) ->
-    maybe
-        ok ?= ascii(Bin),
-        {ok, Members} ?= sf_list(skip_sp(Bin), byte_size(Bin)),
-        media_ranges(Members, [])
-    end.
 
 -spec sf_after_member(binary(), non_neg_integer(), [sf_member()]) ->
     {ok, [sf_member()]} | {error, parse_error()}.
@@ -346,14 +287,74 @@ split(Bin, Len) ->
     <<Head:Len/binary, Rest/binary>> = Bin,
     {ok, Head, Rest}.
 
--spec token_length(binary(), non_neg_integer()) -> non_neg_integer().
-token_length(<<C, Rest/binary>>, Len) ->
-    case is_sf_token_char(C) of
-        true -> token_length(Rest, Len + 1);
-        false -> Len
-    end;
-token_length(<<>>, Len) ->
-    Len.
+%%%-----------------------------------------------------------------------------
+%% INTERNAL - ENCODING
+%%%-----------------------------------------------------------------------------
+-spec encode_bare(binary()) -> iodata().
+encode_bare(Value) ->
+    case is_sf_token(Value) of
+        true -> Value;
+        false -> [$", [escape(C) || <<C>> <= Value], $"]
+    end.
+
+-spec encode_params([{binary(), binary()}], [iodata()]) ->
+    {ok, iodata()} | {error, encode_error()}.
+encode_params([], Acc) ->
+    {ok, lists:reverse(Acc)};
+encode_params([{Name, Value} | Params], Acc) ->
+    Key = nhttp_headers:lower_field_name(Name),
+    maybe
+        true ?= is_sf_key(Key) orelse {error, {invalid_parameter_name, Name}},
+        true ?= is_sf_string(Value) orelse {error, {invalid_parameter_value, Value}},
+        encode_params(Params, [[$;, Key, $=, encode_bare(Value)] | Acc])
+    end.
+
+-spec escape(byte()) -> byte() | [byte(), ...].
+escape($") -> [$\\, $"];
+escape($\\) -> [$\\, $\\];
+escape(C) -> C.
+
+-spec is_sf_key(binary()) -> boolean().
+is_sf_key(<<C, _/binary>> = Bin) when C >= $a, C =< $z; C =:= $* ->
+    key_length(Bin, 0) =:= byte_size(Bin);
+is_sf_key(_Bin) ->
+    false.
+
+-spec is_sf_string(binary()) -> boolean().
+is_sf_string(<<C, Rest/binary>>) when C >= 16#20, C =< 16#7E ->
+    is_sf_string(Rest);
+is_sf_string(<<_, _/binary>>) ->
+    false;
+is_sf_string(<<>>) ->
+    true.
+
+-spec is_sf_token(binary()) -> boolean().
+is_sf_token(<<C, _/binary>> = Bin) when C >= $a, C =< $z; C >= $A, C =< $Z; C =:= $* ->
+    token_length(Bin, 0) =:= byte_size(Bin);
+is_sf_token(_Bin) ->
+    false.
+
+%%%-----------------------------------------------------------------------------
+%% INTERNAL - MATCHING
+%%%-----------------------------------------------------------------------------
+-spec has_param({binary(), binary()}, [{binary(), binary()}]) -> boolean().
+has_param(_Param, []) ->
+    false;
+has_param({Name, Value} = Param, [{HaveName, HaveValue} | Have]) ->
+    (nhttp_headers:name_eq(Name, HaveName) andalso value_eq(Name, Value, HaveValue)) orelse
+        has_param(Param, Have).
+
+-spec matches(nhttp_media_type:media_type(), media_range()) -> boolean().
+matches(#{type := Type, subtype := Subtype, params := Have}, #{
+    type := RangeType, subtype := RangeSubtype, params := Want
+}) ->
+    type_matches(Type, Subtype, RangeType, RangeSubtype) andalso params_match(Want, Have).
+
+-spec params_match([{binary(), binary()}], [{binary(), binary()}]) -> boolean().
+params_match([], _Have) ->
+    true;
+params_match([Param | Want], Have) ->
+    has_param(Param, Have) andalso params_match(Want, Have).
 
 -spec type_matches(binary(), binary(), binary(), binary()) -> boolean().
 type_matches(_Type, _Subtype, <<"*">>, <<"*">>) ->
@@ -369,3 +370,43 @@ value_eq(Name, Value, HaveValue) ->
         true -> nhttp_headers:name_eq(Value, HaveValue);
         false -> Value =:= HaveValue
     end.
+
+%%%-----------------------------------------------------------------------------
+%% INTERNAL - SHARED
+%%%-----------------------------------------------------------------------------
+-spec is_media_range(binary(), binary()) -> boolean().
+is_media_range(<<"*">>, Subtype) ->
+    Subtype =:= <<"*">>;
+is_media_range(Type, Subtype) ->
+    nhttp_headers:is_token(Type) andalso nhttp_headers:is_token(Subtype).
+
+-spec is_sf_key_char(byte()) -> boolean().
+is_sf_key_char(C) when C >= $a, C =< $z; C >= $0, C =< $9 -> true;
+is_sf_key_char($_) -> true;
+is_sf_key_char($-) -> true;
+is_sf_key_char($.) -> true;
+is_sf_key_char($*) -> true;
+is_sf_key_char(_C) -> false.
+
+-spec is_sf_token_char(byte()) -> boolean().
+is_sf_token_char($:) -> true;
+is_sf_token_char($/) -> true;
+is_sf_token_char(C) -> nhttp_headers:is_tchar(C).
+
+-spec key_length(binary(), non_neg_integer()) -> non_neg_integer().
+key_length(<<C, Rest/binary>>, Len) ->
+    case is_sf_key_char(C) of
+        true -> key_length(Rest, Len + 1);
+        false -> Len
+    end;
+key_length(<<>>, Len) ->
+    Len.
+
+-spec token_length(binary(), non_neg_integer()) -> non_neg_integer().
+token_length(<<C, Rest/binary>>, Len) ->
+    case is_sf_token_char(C) of
+        true -> token_length(Rest, Len + 1);
+        false -> Len
+    end;
+token_length(<<>>, Len) ->
+    Len.
