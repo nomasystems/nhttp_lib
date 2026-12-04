@@ -80,12 +80,22 @@ A `filename` can hold a path. Use only the last path segment of it (RFC
 7578 Section 4.2), and never use it as a path on the local file system.
 """.
 
+%%%-----------------------------------------------------------------------------
+%% API - PARSING
+%%%-----------------------------------------------------------------------------
 -export([
-    headers/2,
     parse_content_disposition/1,
     part/1
 ]).
 
+%%%-----------------------------------------------------------------------------
+%% API - ENCODING
+%%%-----------------------------------------------------------------------------
+-export([headers/2]).
+
+%%%-----------------------------------------------------------------------------
+%% TYPE EXPORTS
+%%%-----------------------------------------------------------------------------
 -export_type([
     disposition/0,
     form_opts/0,
@@ -93,6 +103,9 @@ A `filename` can hold a path. Use only the last path segment of it (RFC
     part_info/0
 ]).
 
+%%%-----------------------------------------------------------------------------
+%% TYPES
+%%%-----------------------------------------------------------------------------
 -type disposition() :: #{type := binary(), params := [{binary(), binary()}]}.
 
 -type form_opts() :: #{filename => binary(), content_type => binary()}.
@@ -108,12 +121,71 @@ A `filename` can hold a path. Use only the last path segment of it (RFC
     | extended_filename
     | invalid_content_type.
 
+%%%-----------------------------------------------------------------------------
+%% MACROS
+%%%-----------------------------------------------------------------------------
 -define(DEFAULT_CONTENT_TYPE, <<"text/plain">>).
 
 -define(FILE_CONTENT_TYPE, <<"application/octet-stream">>).
 
 -define(CRLF_ESCAPED, "%0D%0A").
 
+%%%-----------------------------------------------------------------------------
+%% PARSING
+%%%-----------------------------------------------------------------------------
+-doc "Parse a `Content-Disposition` field value into its normal form.".
+-spec parse_content_disposition(binary()) ->
+    {ok, disposition()} | {error, invalid_content_disposition}.
+parse_content_disposition(Bin) ->
+    case nhttp_media_type:parse_token_parameters(Bin) of
+        {ok, Type, Params} -> {ok, #{type => Type, params => Params}};
+        {error, invalid_token_parameters} -> {error, invalid_content_disposition}
+    end.
+
+-doc """
+Read the name, the filename and the content type of one part.
+
+The lookup is exact on the lowercase field names, the form that every codec
+of this library gives. Two or more `content-disposition` lines are
+`invalid_content_disposition`, and two or more `content-type` lines are
+`invalid_content_type`. The function returns the `content-type` value as
+the field carries it. Give it to `nhttp_media_type:parse/1` to read it.
+""".
+-spec part(nhttp_lib:headers()) -> {ok, part_info()} | {error, part_error()}.
+part(Headers) ->
+    maybe
+        {ok, Value} ?= content_disposition(Headers),
+        {ok, #{type := <<"form-data">>, params := Params}} ?= parse_content_disposition(Value),
+        {ok, Info} ?= form_data_params(Params),
+        {ok, ContentType} ?= content_type(Headers),
+        {ok, Info#{content_type => ContentType}}
+    else
+        {ok, #{type := _}} -> {error, not_form_data};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%%%-----------------------------------------------------------------------------
+%% ENCODING
+%%%-----------------------------------------------------------------------------
+-doc """
+The `content-disposition` field of a part with this name, and its
+`content-type` field when one applies. Octets 0x80 to 0xFF stay as they are
+(RFC 7578 Section 5.1). A control octet that the escapes do not remove is
+`{invalid_field, Reason, FieldName}`.
+""".
+-spec headers(Name :: binary(), form_opts()) ->
+    {ok, nhttp_lib:headers()} | {error, nhttp_multipart:field_error()}.
+headers(Name, Opts) ->
+    Disposition = disposition(Name, Opts),
+    Fields = [{<<"content-disposition">>, Disposition} | content_type_field(Opts)],
+    case invalid_value(Fields) of
+        none -> {ok, Fields};
+        Error -> {error, Error}
+    end.
+
+%%%-----------------------------------------------------------------------------
+%% INTERNAL - PARSING
+%%%-----------------------------------------------------------------------------
 -spec content_disposition(nhttp_lib:headers()) ->
     {ok, binary()} | {error, missing_content_disposition | invalid_content_disposition}.
 content_disposition(Headers) ->
@@ -131,6 +203,25 @@ content_type(Headers) ->
         [_, _ | _] -> {error, invalid_content_type}
     end.
 
+-spec form_data_params([{binary(), binary()}]) ->
+    {ok, #{name := binary(), filename => binary()}}
+    | {error, missing_name | duplicate_parameter | extended_filename}.
+form_data_params(Params) ->
+    Names = [Value || {<<"name">>, Value} <- Params],
+    Filenames = [Value || {<<"filename">>, Value} <- Params],
+    Extended = [Value || {<<"filename*">>, Value} <- Params],
+    case {Names, Filenames, Extended} of
+        {[_, _ | _], _, _} -> {error, duplicate_parameter};
+        {_, [_, _ | _], _} -> {error, duplicate_parameter};
+        {[], _, _} -> {error, missing_name};
+        {[Name], [], []} -> {ok, #{name => Name}};
+        {[_Name], [], [_ | _]} -> {error, extended_filename};
+        {[Name], [Filename], _} -> {ok, #{name => Name, filename => Filename}}
+    end.
+
+%%%-----------------------------------------------------------------------------
+%% INTERNAL - ENCODING
+%%%-----------------------------------------------------------------------------
 -spec content_type_field(form_opts()) -> nhttp_lib:headers().
 content_type_field(#{content_type := ContentType}) ->
     [{<<"content-type">>, ContentType}];
@@ -178,38 +269,6 @@ first_special(<<_, Rest/binary>>, Pos) ->
 first_special(<<>>, _Pos) ->
     none.
 
--spec form_data_params([{binary(), binary()}]) ->
-    {ok, #{name := binary(), filename => binary()}}
-    | {error, missing_name | duplicate_parameter | extended_filename}.
-form_data_params(Params) ->
-    Names = [Value || {<<"name">>, Value} <- Params],
-    Filenames = [Value || {<<"filename">>, Value} <- Params],
-    Extended = [Value || {<<"filename*">>, Value} <- Params],
-    case {Names, Filenames, Extended} of
-        {[_, _ | _], _, _} -> {error, duplicate_parameter};
-        {_, [_, _ | _], _} -> {error, duplicate_parameter};
-        {[], _, _} -> {error, missing_name};
-        {[Name], [], []} -> {ok, #{name => Name}};
-        {[_Name], [], [_ | _]} -> {error, extended_filename};
-        {[Name], [Filename], _} -> {ok, #{name => Name, filename => Filename}}
-    end.
-
--doc """
-The `content-disposition` field of a part with this name, and its
-`content-type` field when one applies. Octets 0x80 to 0xFF stay as they are
-(RFC 7578 Section 5.1). A control octet that the escapes do not remove is
-`{invalid_field, Reason, FieldName}`.
-""".
--spec headers(Name :: binary(), form_opts()) ->
-    {ok, nhttp_lib:headers()} | {error, nhttp_multipart:field_error()}.
-headers(Name, Opts) ->
-    Disposition = disposition(Name, Opts),
-    Fields = [{<<"content-disposition">>, Disposition} | content_type_field(Opts)],
-    case invalid_value(Fields) of
-        none -> {ok, Fields};
-        Error -> {error, Error}
-    end.
-
 -spec invalid_value(nhttp_lib:headers()) -> none | nhttp_multipart:field_error().
 invalid_value([{Field, Value} | Fields]) ->
     case nhttp_headers:validate_field_value(Value) of
@@ -218,37 +277,6 @@ invalid_value([{Field, Value} | Fields]) ->
     end;
 invalid_value([]) ->
     none.
-
--doc "Parse a `Content-Disposition` field value into its normal form.".
--spec parse_content_disposition(binary()) ->
-    {ok, disposition()} | {error, invalid_content_disposition}.
-parse_content_disposition(Bin) ->
-    case nhttp_media_type:parse_token_parameters(Bin) of
-        {ok, Type, Params} -> {ok, #{type => Type, params => Params}};
-        {error, invalid_token_parameters} -> {error, invalid_content_disposition}
-    end.
-
--doc """
-Read the name, the filename and the content type of one part.
-
-The lookup is exact on the lowercase field names, the form that every codec
-of this library gives. Two or more `content-disposition` lines are
-`invalid_content_disposition`, and two or more `content-type` lines are
-`invalid_content_type`. The function returns the `content-type` value as
-the field carries it. Give it to `nhttp_media_type:parse/1` to read it.
-""".
--spec part(nhttp_lib:headers()) -> {ok, part_info()} | {error, part_error()}.
-part(Headers) ->
-    maybe
-        {ok, Value} ?= content_disposition(Headers),
-        {ok, #{type := <<"form-data">>, params := Params}} ?= parse_content_disposition(Value),
-        {ok, Info} ?= form_data_params(Params),
-        {ok, ContentType} ?= content_type(Headers),
-        {ok, Info#{content_type => ContentType}}
-    else
-        {ok, #{type := _}} -> {error, not_form_data};
-        {error, Reason} -> {error, Reason}
-    end.
 
 -spec split(binary(), non_neg_integer()) -> binary().
 split(Bin, Pos) ->
