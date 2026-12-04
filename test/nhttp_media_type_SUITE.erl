@@ -18,6 +18,7 @@ Tests for `nhttp_media_type`, the media type grammar of RFC 9110 Section
 all() ->
     [
         {group, parse},
+        {group, marked},
         {group, content_type}
     ].
 
@@ -42,7 +43,16 @@ groups() ->
             trailing_whitespace_without_semicolon,
             unterminated_quoted_string,
             control_octet_in_quoted_string,
-            whitespace_around_equals
+            whitespace_around_equals,
+            brace_is_not_a_token_octet,
+            comment_is_refused,
+            quoted_value_then_parameter,
+            quoted_pair_htab
+        ]},
+        {marked, [parallel], [
+            marked_quoted_pair,
+            marked_plain_values,
+            marked_agrees_with_parse
         ]},
         {content_type, [parallel], [
             content_type_present,
@@ -178,6 +188,91 @@ control_octet_in_quoted_string(_Config) ->
 whitespace_around_equals(_Config) ->
     ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a =1">>)),
     ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a= 1">>)).
+
+%% RFC 9110 `tchar` excludes `{` and `}`, which the MIME token of RFC 2045
+%% Section 5.1 allows.
+brace_is_not_a_token_octet(_Config) ->
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"te{xt/plain">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a{=1">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a=b}c">>)).
+
+%% RFC 9110 has no comment in a media type, unlike RFC 2045 Section 5.1.
+comment_is_refused(_Config) ->
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain (c)">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a=1 (c)">>)),
+    ?assertEqual({error, invalid_media_type}, nhttp_media_type:parse(<<"text/plain;a=(c)1">>)).
+
+quoted_value_then_parameter(_Config) ->
+    ?assertEqual(
+        {ok, mt(<<"text">>, <<"plain">>, [{<<"a">>, <<"x;y">>}, {<<"b">>, <<"2">>}])},
+        nhttp_media_type:parse(<<"text/plain;a=\"x;y\" \t; b=2">>)
+    ).
+
+quoted_pair_htab(_Config) ->
+    ?assertEqual(
+        {ok, mt(<<"text">>, <<"plain">>, [{<<"t">>, <<"a\tb">>}])},
+        nhttp_media_type:parse(<<"text/plain;t=\"a\\\tb\"">>)
+    ).
+
+%%%-----------------------------------------------------------------------------
+%%% MARKED
+%%%-----------------------------------------------------------------------------
+
+marked_quoted_pair(_Config) ->
+    ?assertEqual(
+        {ok, #{
+            type => <<"multipart">>,
+            subtype => <<"form-data">>,
+            params => [
+                {<<"boundary">>, <<"ab">>, quoted_pair},
+                {<<"x">>, <<"y z">>, plain},
+                {<<"q">>, <<"\"">>, quoted_pair}
+            ]
+        }},
+        nhttp_media_type:parse_marked(
+            <<"multipart/form-data; boundary=\"a\\b\"; x=\"y z\"; q=\"\\\"\"">>
+        )
+    ).
+
+marked_plain_values(_Config) ->
+    ?assertEqual(
+        {ok, #{
+            type => <<"text">>,
+            subtype => <<"plain">>,
+            params => [{<<"charset">>, <<"utf-8">>, plain}, {<<"a">>, <<"b c">>, plain}]
+        }},
+        nhttp_media_type:parse_marked(<<"Text/plain;Charset=utf-8;a=\"b c\"">>)
+    ).
+
+%% `parse_marked/1` reads the grammar of `parse/1`: the same values, the same
+%% errors.
+marked_agrees_with_parse(_Config) ->
+    lists:foreach(
+        fun(Bin) ->
+            ?assertEqual(
+                nhttp_media_type:parse(Bin), unmark(nhttp_media_type:parse_marked(Bin)), Bin
+            )
+        end,
+        [
+            <<"text/html">>,
+            <<"text/html;charset=utf-8">>,
+            <<"text/plain; a=\"x\\\\y\"; b=c">>,
+            <<"a/b;;c=d">>,
+            <<"a/b; c=\"d">>,
+            <<"a/b; c=\"\\">>,
+            <<"a/b c">>,
+            <<"a/b; c">>,
+            <<"a / b">>,
+            <<"a/b; c=\"\t\\\t\"">>,
+            <<"a/b; c=\"", 0, "\"">>,
+            <<>>
+        ]
+    ).
+
+unmark({ok, #{params := Params} = MediaType}) ->
+    {ok, MediaType#{params := [{Name, Value} || {Name, Value, _Mark} <- Params]}};
+unmark({error, _} = Error) ->
+    Error.
 
 %%%-----------------------------------------------------------------------------
 %%% CONTENT-TYPE

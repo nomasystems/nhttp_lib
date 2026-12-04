@@ -9,6 +9,17 @@ Exercised via nhttp_props_SUITE.
 
 -include_lib("triq/include/triq.hrl").
 
+-export([
+    cased_token_gen/0,
+    param_gen/0,
+    trailer_gen/0,
+    normal_param/1,
+    serialize_param/1,
+    serialize_trailer/1
+]).
+
+-export_type([cased/0, param/0, trailer/0]).
+
 %%%-----------------------------------------------------------------------------
 %%% PROPERTIES
 %%%-----------------------------------------------------------------------------
@@ -89,15 +100,20 @@ ows_gen() ->
 -type cased() :: {binary(), binary()}.
 -type value() :: {token, binary()} | {quoted, [{boolean(), byte()}]}.
 -type param() :: {binary(), [binary()], binary(), cased(), value()}.
--type parts() :: {cased(), cased(), [param()], none | {binary(), binary()}}.
+-type trailer() :: none | {binary(), binary()}.
+-type parts() :: {cased(), cased(), [param()], trailer()}.
 
 -spec normal(parts()) -> nhttp_media_type:media_type().
 normal({{Type, _}, {Subtype, _}, Params, _Trailer}) ->
     #{
         type => Type,
         subtype => Subtype,
-        params => [{Name, value(Value)} || {_, _, _, {Name, _}, Value} <- Params]
+        params => [normal_param(P) || P <- Params]
     }.
+
+-spec normal_param(param()) -> {binary(), binary()}.
+normal_param({_, _, _, {Name, _}, Value}) ->
+    {Name, value(Value)}.
 
 -spec value(value()) -> binary().
 value({token, Token}) ->
@@ -130,7 +146,7 @@ quote(_Escape, C) when C =:= $"; C =:= $\\ -> [$\\, C];
 quote(true, C) -> [$\\, C];
 quote(false, C) -> C.
 
--spec serialize_trailer(none | {binary(), binary()}) -> iodata().
+-spec serialize_trailer(trailer()) -> iodata().
 serialize_trailer(none) -> [];
 serialize_trailer({Before, After}) -> [Before, $;, After].
 

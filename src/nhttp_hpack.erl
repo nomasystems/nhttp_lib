@@ -918,22 +918,6 @@ policy_map(Policy) ->
             [{nhttp_headers:lower_field_name(Name), never_index} || Name <- NeverIndex]
     ).
 
--doc """
-Remove `Key` from `Index` when the index still binds it to `Seq`.
-
-A later insertion of the same header or of the same name rebinds the key to a
-newer sequence. That binding must survive the eviction of the older entry.
-""".
--spec remove_if_seq(Key, non_neg_integer(), #{Key => non_neg_integer()}) ->
-    #{Key => non_neg_integer()}
-when
-    Key :: binary() | {binary(), binary()}.
-remove_if_seq(Key, Seq, Index) ->
-    case Index of
-        #{Key := Seq} -> maps:remove(Key, Index);
-        #{} -> Index
-    end.
-
 -spec push_header(
     {binary(), binary()},
     headers(),
@@ -948,6 +932,22 @@ push_header({Name, Value} = Header, Acc, Total, Limit) ->
     case NewTotal =< Limit of
         true -> {ok, [Header | Acc], NewTotal};
         false -> {error, header_list_too_large}
+    end.
+
+-doc """
+Remove `Key` from `Index` when the index still binds it to `Seq`.
+
+A later insertion of the same header or of the same name rebinds the key to a
+newer sequence. That binding must survive the eviction of the older entry.
+""".
+-spec remove_if_seq(Key, non_neg_integer(), #{Key => non_neg_integer()}) ->
+    #{Key => non_neg_integer()}
+when
+    Key :: binary() | {binary(), binary()}.
+remove_if_seq(Key, Seq, Index) ->
+    case Index of
+        #{Key := Seq} -> maps:remove(Key, Index);
+        #{} -> Index
     end.
 
 -spec update_table_size(non_neg_integer(), state()) -> state().

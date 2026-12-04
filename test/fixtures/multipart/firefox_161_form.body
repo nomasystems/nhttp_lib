@@ -1,0 +1,63 @@
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="title"
+
+hello
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="a%22b"
+
+quote
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="a\b"
+
+backslash
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="a%b"
+
+percent
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="a%0D%0Ab"
+
+crlf
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="a%0D%0Ab"
+
+lf
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="ñame"
+
+日本語
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="notes"
+
+line one
+line two
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="f_plain"; filename="plain.txt"
+Content-Type: text/plain
+
+plain text
+
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="f_backslash"; filename="back\slash.txt"
+Content-Type: text/plain
+
+backslash
+
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="f_quote"; filename="q%22uote.txt"
+Content-Type: text/plain
+
+quote
+
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="f_utf8"; filename="naïve-日本語.txt"
+Content-Type: text/plain
+
+utf-8
+
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6
+Content-Disposition: form-data; name="f_none"; filename=""
+Content-Type: application/octet-stream
+
+
+------geckoformboundarye29bb571b6a22d8364f19f78706aea6--

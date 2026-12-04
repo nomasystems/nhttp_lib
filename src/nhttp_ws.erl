@@ -21,6 +21,8 @@ for backwards compatibility.
 
 -compile({inline, [{next_frame, 2}, {refuse, 2}, {whole_frame, 6}]}).
 
+-deprecated([{decode_with_state, 2, "use feed/2 instead"}]).
+
 %%%-----------------------------------------------------------------------------
 %% SERVER HANDSHAKE
 %%%-----------------------------------------------------------------------------
@@ -79,7 +81,6 @@ for backwards compatibility.
 -export([
     decode_with_state/2, decoder_new/1, decoder_new/2, feed/2, frame_pending/1
 ]).
--deprecated([{decode_with_state, 2, "use feed/2 instead"}]).
 
 %%%-----------------------------------------------------------------------------
 %% SESSION CONSTRUCTOR + ACCESSORS
@@ -707,26 +708,6 @@ call_conn(Pid, Request, Timeout) ->
 cast_close(#nhttp_ws_session{conn_pid = Pid, stream_id = StreamId, ref = Ref}, Code, Reason, Opts) ->
     gen_server:cast(Pid, {ws_close, Ref, StreamId, Code, Reason, Opts}).
 
--spec check_send(ws_message()) -> ok | {error, close_not_allowed | control_frame_too_large}.
-check_send(close) ->
-    {error, close_not_allowed};
-check_send({close, _Code, _Reason}) ->
-    {error, close_not_allowed};
-check_send(Msg) ->
-    case nhttp_ws_frame:validate_message(Msg) of
-        ok -> ok;
-        {error, control_frame_too_large} = Error -> Error
-    end.
-
--spec check_message_size(non_neg_integer(), ws_decoder()) ->
-    ok | {error, message_too_large}.
-check_message_size(_Size, #ws_decoder{max_message_size = infinity}) ->
-    ok;
-check_message_size(Size, #ws_decoder{max_message_size = Max}) when Size =< Max ->
-    ok;
-check_message_size(_Size, _Dec) ->
-    {error, message_too_large}.
-
 -doc """
 Refuse a continuation frame whose declared length takes the message over
 `max_message_size`, before its payload arrives. `process_fragment/5` applies
@@ -740,6 +721,26 @@ check_continuation_size(
     check_message_size(AccSize + Len, Dec);
 check_continuation_size(_Opcode, _Len, _Dec) ->
     ok.
+
+-spec check_message_size(non_neg_integer(), ws_decoder()) ->
+    ok | {error, message_too_large}.
+check_message_size(_Size, #ws_decoder{max_message_size = infinity}) ->
+    ok;
+check_message_size(Size, #ws_decoder{max_message_size = Max}) when Size =< Max ->
+    ok;
+check_message_size(_Size, _Dec) ->
+    {error, message_too_large}.
+
+-spec check_send(ws_message()) -> ok | {error, close_not_allowed | control_frame_too_large}.
+check_send(close) ->
+    {error, close_not_allowed};
+check_send({close, _Code, _Reason}) ->
+    {error, close_not_allowed};
+check_send(Msg) ->
+    case nhttp_ws_frame:validate_message(Msg) of
+        ok -> ok;
+        {error, control_frame_too_large} = Error -> Error
+    end.
 
 -spec feed(binary(), ws_decoder(), [ws_message()]) -> feed_result().
 feed(<<>>, Dec, Acc) ->

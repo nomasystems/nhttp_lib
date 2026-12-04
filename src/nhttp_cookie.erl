@@ -103,7 +103,6 @@ so a re-encode also discards the rest.
     set_cookie/0,
     set_cookie_error/0,
     t/0,
-
     value_violation/0
 ]).
 

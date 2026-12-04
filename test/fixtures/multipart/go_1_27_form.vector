@@ -1,0 +1,34 @@
+{source, <<"Go 1.27.4 mime/multipart Writer with SetBoundary, WriteField and CreateFormFile. The session ran the program and saved its output. Go escapes \" and \\ in a name or a filename with a backslash.">>}.
+{boundary, <<"go-mime-multipart-vector-0001">>}.
+{events, [
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"title\"">>}]},
+    {body, <<"hello">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a\\\"b\"">>}]},
+    {body, <<"quote">>},
+    end_of_part,
+    {headers, [{<<"content-disposition">>, <<"form-data; name=\"a\\\\b\"">>}]},
+    {body, <<"backslash">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>,
+            <<"form-data; name=\"f_backslash\"; filename=\"back\\\\slash.txt\"">>},
+        {<<"content-type">>, <<"application/octet-stream">>}
+    ]},
+    {body, <<"backslash\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>, <<"form-data; name=\"f_quote\"; filename=\"q\\\"uote.txt\"">>},
+        {<<"content-type">>, <<"application/octet-stream">>}
+    ]},
+    {body, <<"quote\n">>},
+    end_of_part,
+    {headers, [
+        {<<"content-disposition">>,
+            <<"form-data; name=\"f_utf8\"; filename=\"na\xC3\xAFve-\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.txt\"">>},
+        {<<"content-type">>, <<"application/octet-stream">>}
+    ]},
+    {body, <<"utf-8\n">>},
+    end_of_part,
+    done
+]}.

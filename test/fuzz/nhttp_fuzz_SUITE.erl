@@ -45,6 +45,7 @@ groups() ->
             oracle_reports_a_rest_that_is_not_a_suffix,
             oracle_reports_a_value_outside_the_union,
             oracle_accepts_a_declared_return,
+            oracle_reports_a_chunking_mismatch,
             generator_is_deterministic
         ]},
         {corpus, [parallel], [
@@ -56,7 +57,8 @@ groups() ->
             corpus_qpack,
             corpus_ws_frame,
             corpus_ws_feed,
-            corpus_accept_query
+            corpus_accept_query,
+            corpus_multipart
         ]},
         {mutation, [parallel], [
             mutate_h1,
@@ -66,7 +68,8 @@ groups() ->
             mutate_qpack,
             mutate_ws_frame,
             mutate_ws_feed,
-            mutate_accept_query
+            mutate_accept_query,
+            mutate_multipart
         ]},
         {structured, [parallel], [
             structured_h1,
@@ -76,7 +79,8 @@ groups() ->
             structured_qpack,
             structured_ws_frame,
             structured_ws_feed,
-            structured_accept_query
+            structured_accept_query,
+            structured_multipart
         ]},
         {campaign, [], [campaign]}
     ].
@@ -148,6 +152,14 @@ oracle_accepts_a_declared_return(_Config) ->
     ?assertEqual({ok, parsed}, nhttp_fuzz_target:check_rest(<<"abcde">>, <<"de">>)),
     ?assertEqual({ok, incomplete}, nhttp_fuzz_target:check_more(1, infinity)).
 
+oracle_reports_a_chunking_mismatch(_Config) ->
+    Whole = {parsed, [{headers, []}, {body, <<"ab">>}, end_of_part, done]},
+    ?assertEqual(ok, nhttp_fuzz_target:multipart_agree(Whole, Whole)),
+    ?assertEqual(
+        {error, {chunking, Whole, {refused, bare_lf}}},
+        nhttp_fuzz_target:multipart_agree(Whole, {refused, bare_lf})
+    ).
+
 generator_is_deterministic(_Config) ->
     Draw = fun() ->
         S0 = nhttp_fuzz_gen:new(?CI_SEED),
@@ -172,6 +184,7 @@ corpus_qpack(_Config) -> replay(qpack).
 corpus_ws_frame(_Config) -> replay(ws_frame).
 corpus_ws_feed(_Config) -> replay(ws_feed).
 corpus_accept_query(_Config) -> replay(accept_query).
+corpus_multipart(_Config) -> replay(multipart).
 
 %%%-----------------------------------------------------------------------------
 %%% SEEDED MUTATION
@@ -184,6 +197,7 @@ mutate_qpack(_Config) -> mutation_run(qpack).
 mutate_ws_frame(_Config) -> mutation_run(ws_frame).
 mutate_ws_feed(_Config) -> mutation_run(ws_feed).
 mutate_accept_query(_Config) -> mutation_run(accept_query).
+mutate_multipart(_Config) -> mutation_run(multipart).
 
 %%%-----------------------------------------------------------------------------
 %%% SEEDED STRUCTURE AWARE GENERATION
@@ -196,6 +210,7 @@ structured_qpack(_Config) -> structured_run(qpack).
 structured_ws_frame(_Config) -> structured_run(ws_frame).
 structured_ws_feed(_Config) -> structured_run(ws_feed).
 structured_accept_query(_Config) -> structured_run(accept_query).
+structured_multipart(_Config) -> structured_run(multipart).
 
 %%%-----------------------------------------------------------------------------
 %%% CAMPAIGN
@@ -288,7 +303,8 @@ declared_outcomes(h3_frame) -> [parsed, incomplete, refused];
 declared_outcomes(qpack) -> [parsed, incomplete, refused];
 declared_outcomes(ws_frame) -> [parsed, incomplete, refused];
 declared_outcomes(ws_feed) -> [parsed, incomplete, refused];
-declared_outcomes(accept_query) -> [parsed, refused].
+declared_outcomes(accept_query) -> [parsed, refused];
+declared_outcomes(multipart) -> [parsed, incomplete, refused].
 
 -spec seeds(nhttp_fuzz_target:target()) -> [binary()].
 seeds(Target) ->

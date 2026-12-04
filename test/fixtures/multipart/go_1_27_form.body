@@ -1,0 +1,31 @@
+--go-mime-multipart-vector-0001
+Content-Disposition: form-data; name="title"
+
+hello
+--go-mime-multipart-vector-0001
+Content-Disposition: form-data; name="a\"b"
+
+quote
+--go-mime-multipart-vector-0001
+Content-Disposition: form-data; name="a\\b"
+
+backslash
+--go-mime-multipart-vector-0001
+Content-Disposition: form-data; name="f_backslash"; filename="back\\slash.txt"
+Content-Type: application/octet-stream
+
+backslash
+
+--go-mime-multipart-vector-0001
+Content-Disposition: form-data; name="f_quote"; filename="q\"uote.txt"
+Content-Type: application/octet-stream
+
+quote
+
+--go-mime-multipart-vector-0001
+Content-Disposition: form-data; name="f_utf8"; filename="naïve-日本語.txt"
+Content-Type: application/octet-stream
+
+utf-8
+
+--go-mime-multipart-vector-0001--

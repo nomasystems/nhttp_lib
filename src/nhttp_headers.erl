@@ -25,11 +25,11 @@ RFC 9113 §8.2.1 and RFC 9114 §4.1.2 state for a receiver:
 lowercasing of `lower_field_name/1`.
 """.
 
+-include("nhttp_ascii.hrl").
+
 -compile(
     {inline, [to_lower/1, is_tchar/1, lower_field_name/1, validate_field_name/1]}
 ).
-
--include("nhttp_ascii.hrl").
 
 -on_load(init_patterns/0).
 

@@ -32,6 +32,7 @@ artefact readable in a diff.
     all/0,
     check/2,
     consumed_result/4,
+    multipart_agree/2,
     rest_result/4,
     check_more/2,
     check_rest/2,
@@ -47,7 +48,7 @@ artefact readable in a diff.
 -export_type([target/0, outcome/0, finding/0]).
 
 -type target() ::
-    h1 | h2_frame | h3_frame | hpack | qpack | ws_frame | ws_feed | accept_query.
+    h1 | h2_frame | h3_frame | hpack | qpack | ws_frame | ws_feed | accept_query | multipart.
 
 -doc """
 Which declared shape the parser returned. `parsed` is `{ok, _, _}`,
@@ -64,7 +65,8 @@ Which declared shape the parser returned. `parsed` is `{ok, _, _}`,
     | {rest_not_shorter, non_neg_integer(), non_neg_integer()}
     | {rest_not_a_suffix, non_neg_integer(), non_neg_integer()}
     | {bad_value_shape, term()}
-    | {round_trip, term(), term()}.
+    | {round_trip, term(), term()}
+    | {chunking, term(), term()}.
 
 -type result() :: {ok, outcome()} | {error, finding()}.
 -type bound() :: pos_integer() | infinity.
@@ -89,13 +91,19 @@ Which declared shape the parser returned. `parsed` is `{ok, _, _}`,
 -define(HPACK_TABLE_SIZE, 4096).
 -define(HPACK_DECODE_OPTS, #{max_list_size => 65536}).
 
+%% Limits that a short input can reach, and pieces short enough that most
+%% delimiters and header blocks span two of them.
+-define(MULTIPART_LIMITS, #{max_header_size => 256, max_headers_count => 8, max_parts => 4}).
+-define(MULTIPART_FALLBACK_BOUNDARY, <<"bnd">>).
+-define(MULTIPART_MAX_PIECE, 16).
+
 %%%-----------------------------------------------------------------------------
 %%% TARGETS
 %%%-----------------------------------------------------------------------------
 -doc "Every target the harness drives, in the order the task file lists them.".
 -spec all() -> [target(), ...].
 all() ->
-    [h1, h2_frame, h3_frame, hpack, qpack, ws_frame, ws_feed, accept_query].
+    [h1, h2_frame, h3_frame, hpack, qpack, ws_frame, ws_feed, accept_query, multipart].
 
 -doc """
 Drive one target with `Bin` and check every return against its `-spec`.
@@ -155,7 +163,9 @@ check(ws_feed, Bin) ->
         fun() -> ws_feed(Bin, server, Capped) end
     ]);
 check(accept_query, Bin) ->
-    accept_query(Bin).
+    accept_query(Bin);
+check(multipart, Bin) ->
+    multipart(Bin).
 
 -spec h1_opts() -> nhttp_h1:opts().
 h1_opts() ->
@@ -419,6 +429,218 @@ accept_query(Bin) ->
     catch
         Class:Reason:Stack -> {error, {crash, Class, Reason, Stack}}
     end.
+
+-doc """
+Check `nhttp_multipart:decode/2` and `nhttp_multipart:finish/1`.
+
+`decode/2` declares `{ok, [event()], decoder()} | {error, decode_error()}`,
+and `finish/1` declares `ok | {error, truncated}`. The boundary is the first
+line of an input that starts with `--`, else `bnd`, so a captured body decodes
+with its own boundary.
+
+The check feeds the input whole and in pieces whose sizes come from a hash of
+the input. Without limits, both runs must give the same events and the same
+reason. The decoder with limits is checked for its shapes only, because a limit
+can stop an incomplete block before its first invalid octet arrives. The events
+of each run follow `(headers, body*, end_of_part)*`, then `done`, and no
+`{body, <<>>}` appears. `parsed` is a run that `finish/1` accepts, `incomplete` is
+`{error, truncated}` from `finish/1`. An `incomplete` run ends after `done` only
+when a CR of the close line waits for its LF.
+
+A run that reached `done` is encoded again with `encode/2` and the boundary
+that the decoder used, and the new octets must decode to the same events. A
+run with zero parts must give `no_parts` from `encode/2`.
+""".
+-spec multipart(binary()) -> result().
+multipart(Bin) ->
+    Boundary = multipart_boundary(Bin),
+    Pieces = multipart_pieces(Bin),
+    maybe
+        {ok, Whole} ?= multipart_run(Boundary, [Bin], #{}),
+        {ok, Split} ?= multipart_run(Boundary, Pieces, #{}),
+        ok ?= multipart_agree(Whole, Split),
+        ok ?= multipart_reencode(multipart_used_boundary(Boundary), Whole),
+        {ok, _Capped} ?= multipart_run(Boundary, Pieces, ?MULTIPART_LIMITS),
+        {ok, element(1, Whole)}
+    end.
+
+-spec multipart_reencode(binary(), multipart_run()) -> ok | {error, finding()}.
+multipart_reencode(Boundary, {parsed, Events}) ->
+    Parts = multipart_parts_of(Events, []),
+    case {Parts, nhttp_multipart:encode(Boundary, Parts)} of
+        {[], {error, no_parts}} ->
+            ok;
+        {[_ | _], {ok, Wire}} ->
+            case multipart_run(Boundary, [iolist_to_binary(Wire)], #{}) of
+                {ok, {parsed, Events}} -> ok;
+                {ok, Other} -> {error, {round_trip, Events, Other}};
+                {error, _} = Error -> Error
+            end;
+        {_, Other} ->
+            {error, {round_trip, Events, Other}}
+    end;
+multipart_reencode(_Boundary, {Outcome, _}) when Outcome =:= incomplete; Outcome =:= refused ->
+    ok.
+
+-spec multipart_used_boundary(binary()) -> binary().
+multipart_used_boundary(Boundary) ->
+    case nhttp_multipart:decoder(Boundary, #{}) of
+        {ok, _} -> Boundary;
+        {error, invalid_boundary} -> ?MULTIPART_FALLBACK_BOUNDARY
+    end.
+
+-spec multipart_parts_of([nhttp_multipart:event()], [{nhttp_lib:headers(), binary()}]) ->
+    [{nhttp_lib:headers(), binary()}].
+multipart_parts_of([{headers, Headers}, {body, Body}, end_of_part | Rest], Acc) ->
+    multipart_parts_of(Rest, [{Headers, Body} | Acc]);
+multipart_parts_of([{headers, Headers}, end_of_part | Rest], Acc) ->
+    multipart_parts_of(Rest, [{Headers, <<>>} | Acc]);
+multipart_parts_of([done], Acc) ->
+    lists:reverse(Acc).
+
+-doc "Two runs of one input must give the same outcome, the same events and the same reason.".
+-spec multipart_agree(term(), term()) -> ok | {error, finding()}.
+multipart_agree({Outcome, Events}, {Outcome, Events}) ->
+    ok;
+multipart_agree(Whole, Split) ->
+    {error, {chunking, Whole, Split}}.
+
+-spec multipart_boundary(binary()) -> binary().
+multipart_boundary(<<"--", Rest/binary>>) ->
+    Line =
+        case binary:match(Rest, [<<"\r">>, <<"\n">>]) of
+            nomatch -> Rest;
+            {Pos, 1} -> binary:part(Rest, 0, Pos)
+        end,
+    Trimmed = trim_trailing_padding(Line),
+    case binary:longest_common_suffix([Trimmed, <<"--">>]) of
+        2 when byte_size(Trimmed) > 2 -> binary:part(Trimmed, 0, byte_size(Trimmed) - 2);
+        _ -> Trimmed
+    end;
+multipart_boundary(_Bin) ->
+    ?MULTIPART_FALLBACK_BOUNDARY.
+
+-spec trim_trailing_padding(binary()) -> binary().
+trim_trailing_padding(<<>>) ->
+    <<>>;
+trim_trailing_padding(Bin) ->
+    case binary:last(Bin) of
+        C when C =:= $\s; C =:= $\t -> trim_trailing_padding(binary:part(Bin, 0, byte_size(Bin) - 1));
+        _ -> Bin
+    end.
+
+-spec multipart_pieces(binary()) -> [binary()].
+multipart_pieces(Bin) ->
+    Hash = erlang:phash2(Bin),
+    multipart_pieces(Bin, rand:seed_s(exsss, {Hash, Hash bsr 8, Hash + 1}), []).
+
+-spec multipart_pieces(binary(), rand:state(), [binary()]) -> [binary()].
+multipart_pieces(<<>>, _S, Acc) ->
+    lists:reverse(Acc);
+multipart_pieces(Bin, S0, Acc) ->
+    {Size, S1} = rand:uniform_s(?MULTIPART_MAX_PIECE, S0),
+    Take = min(Size, byte_size(Bin)),
+    <<Piece:Take/binary, Rest/binary>> = Bin,
+    multipart_pieces(Rest, S1, [Piece | Acc]).
+
+-type multipart_run() ::
+    {parsed | incomplete, [nhttp_multipart:event()]} | {refused, nhttp_multipart:decode_error()}.
+
+-spec multipart_run(binary(), [binary()], nhttp_multipart:limits()) ->
+    {ok, multipart_run()} | {error, finding()}.
+multipart_run(Boundary, Chunks, Limits) ->
+    try nhttp_multipart:decoder(Boundary, Limits) of
+        {ok, Dec} ->
+            multipart_feed(Chunks, Dec, []);
+        {error, invalid_boundary} ->
+            multipart_run(?MULTIPART_FALLBACK_BOUNDARY, Chunks, Limits);
+        Other ->
+            {error, {undeclared_return, Other}}
+    catch
+        Class:Reason:Stack -> {error, {crash, Class, Reason, Stack}}
+    end.
+
+-spec multipart_feed([binary()], nhttp_multipart:decoder(), [[nhttp_multipart:event()]]) ->
+    {ok, multipart_run()} | {error, finding()}.
+multipart_feed([], Dec, Acc) ->
+    Events = lists:append(lists:reverse(Acc)),
+    try nhttp_multipart:finish(Dec) of
+        ok -> multipart_events(parsed, Events);
+        {error, truncated} -> multipart_events(incomplete, Events);
+        Other -> {error, {undeclared_return, Other}}
+    catch
+        Class:Reason:Stack -> {error, {crash, Class, Reason, Stack}}
+    end;
+multipart_feed([Chunk | Chunks], Dec, Acc) ->
+    try nhttp_multipart:decode(Chunk, Dec) of
+        {ok, Events, Dec1} when is_list(Events) ->
+            multipart_feed(Chunks, Dec1, [Events | Acc]);
+        {error, Reason} ->
+            case is_multipart_error(Reason) of
+                true -> {ok, {refused, Reason}};
+                false -> {error, {bad_value_shape, Reason}}
+            end;
+        Other ->
+            {error, {undeclared_return, Other}}
+    catch
+        Class:Reason:Stack -> {error, {crash, Class, Reason, Stack}}
+    end.
+
+-spec multipart_events(parsed | incomplete, [term()]) -> {ok, multipart_run()} | {error, finding()}.
+multipart_events(Outcome, Events) ->
+    case {Outcome, multipart_parts(Events)} of
+        {parsed, done} -> {ok, {parsed, multipart_collapse(Events)}};
+        {incomplete, Shape} when Shape =:= open; Shape =:= done ->
+            {ok, {incomplete, multipart_collapse(Events)}};
+        {_, _} -> {error, {bad_value_shape, {Outcome, Events}}}
+    end.
+
+-spec multipart_parts([term()]) -> done | open | bad.
+multipart_parts([{headers, Headers} | Rest]) ->
+    case lists:all(fun is_part_header/1, Headers) of
+        true -> multipart_part_body(Rest);
+        false -> bad
+    end;
+multipart_parts([done]) ->
+    done;
+multipart_parts([]) ->
+    open;
+multipart_parts(_Events) ->
+    bad.
+
+-spec multipart_part_body([term()]) -> done | open | bad.
+multipart_part_body([{body, Body} | Rest]) when is_binary(Body), byte_size(Body) > 0 ->
+    multipart_part_body(Rest);
+multipart_part_body([end_of_part | Rest]) ->
+    multipart_parts(Rest);
+multipart_part_body([]) ->
+    open;
+multipart_part_body(_Events) ->
+    bad.
+
+-spec multipart_collapse([nhttp_multipart:event()]) -> [nhttp_multipart:event()].
+multipart_collapse([{body, A}, {body, B} | Rest]) ->
+    multipart_collapse([{body, <<A/binary, B/binary>>} | Rest]);
+multipart_collapse([Event | Rest]) ->
+    [Event | multipart_collapse(Rest)];
+multipart_collapse([]) ->
+    [].
+
+-spec is_part_header(term()) -> boolean().
+is_part_header({Name, Value}) when is_binary(Name), is_binary(Value), byte_size(Name) > 0 ->
+    nhttp_headers:to_lower(Name) =:= Name;
+is_part_header(_) ->
+    false.
+
+-spec is_multipart_error(term()) -> boolean().
+is_multipart_error(invalid_delimiter) -> true;
+is_multipart_error(bare_lf) -> true;
+is_multipart_error(invalid_header) -> true;
+is_multipart_error(header_too_large) -> true;
+is_multipart_error(too_many_headers) -> true;
+is_multipart_error(too_many_parts) -> true;
+is_multipart_error(truncated) -> true;
+is_multipart_error(_) -> false.
 
 -doc "A `{more, N}` return must ask for at least one byte, and never for more than the bound.".
 -spec check_more(term(), bound()) -> result().

@@ -17,7 +17,9 @@ This suite runs all property tests defined in:
 - nhttp_headers_props
 - nhttp_lib_props
 - nhttp_media_type_props
+- nhttp_form_data_props
 - nhttp_accept_query_props
+- nhttp_multipart_props
 """.
 
 -include_lib("common_test/include/ct.hrl").
@@ -45,7 +47,9 @@ all() ->
         {group, headers_props},
         {group, lib_props},
         {group, media_type_props},
-        {group, accept_query_props}
+        {group, form_data_props},
+        {group, accept_query_props},
+        {group, multipart_props}
     ].
 
 groups() ->
@@ -215,8 +219,20 @@ groups() ->
         {media_type_props, [parallel], [
             media_type_serialized_parses_to_normal_form
         ]},
+        {form_data_props, [parallel], [
+            form_data_serialized_parses_to_normal_form
+        ]},
         {accept_query_props, [parallel], [
             accept_query_encode_parse_roundtrip
+        ]},
+        {multipart_props, [parallel], [
+            multipart_chunking_invariance,
+            multipart_one_octet_at_a_time,
+            multipart_no_empty_body_event,
+            multipart_form_round_trip,
+            multipart_encoded_size,
+            multipart_boundary_is_valid,
+            multipart_whatwg_name
         ]}
     ].
 
@@ -726,8 +742,40 @@ media_type_serialized_parses_to_normal_form(Config) ->
     run_property(nhttp_media_type_props, prop_serialized_parses_to_normal_form, Config).
 
 %%%-----------------------------------------------------------------------------
+%%% FORM-DATA PROPERTY TESTS
+%%%-----------------------------------------------------------------------------
+
+form_data_serialized_parses_to_normal_form(Config) ->
+    run_property(nhttp_form_data_props, prop_serialized_parses_to_normal_form, Config).
+
+%%%-----------------------------------------------------------------------------
 %%% ACCEPT-QUERY PROPERTY TESTS
 %%%-----------------------------------------------------------------------------
 
 accept_query_encode_parse_roundtrip(Config) ->
     run_property(nhttp_accept_query_props, prop_encode_parse_roundtrip, Config).
+
+%%%-----------------------------------------------------------------------------
+%%% MULTIPART PROPERTY TESTS
+%%%-----------------------------------------------------------------------------
+
+multipart_chunking_invariance(Config) ->
+    run_property(nhttp_multipart_props, prop_chunking_invariance, Config).
+
+multipart_one_octet_at_a_time(Config) ->
+    run_property(nhttp_multipart_props, prop_one_octet_at_a_time, Config).
+
+multipart_no_empty_body_event(Config) ->
+    run_property(nhttp_multipart_props, prop_no_empty_body_event, Config).
+
+multipart_form_round_trip(Config) ->
+    run_property(nhttp_multipart_props, prop_form_round_trip, Config).
+
+multipart_encoded_size(Config) ->
+    run_property(nhttp_multipart_props, prop_encoded_size, Config).
+
+multipart_boundary_is_valid(Config) ->
+    run_property(nhttp_multipart_props, prop_boundary_is_valid, Config).
+
+multipart_whatwg_name(Config) ->
+    run_property(nhttp_multipart_props, prop_whatwg_name, Config).
