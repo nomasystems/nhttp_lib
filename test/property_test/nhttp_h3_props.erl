@@ -9,6 +9,15 @@ These properties are run via nhttp_props_SUITE.
 
 -include_lib("triq/include/triq.hrl").
 
+-define(SPLIT_NUMTESTS, 1000).
+-define(SPLIT_HEADER_BOUND, 16).
+-define(SPLIT_DATA_MAX, 3000).
+-define(SPLIT_UNKNOWN_MAX, 300).
+-define(SPLIT_UNITS_MAX, 8).
+-define(SPLIT_CUTS_MAX, 12).
+-define(GREASE_STEP, 16#1F).
+-define(GREASE_BASE, 16#21).
+
 %%%-----------------------------------------------------------------------------
 %%% ROUNDTRIP PROPERTIES
 %%%-----------------------------------------------------------------------------
@@ -60,6 +69,33 @@ prop_settings_roundtrip() ->
                     false
             end
         end
+    ).
+
+-spec prop_request_stream_split_matches_whole() -> triq:property().
+prop_request_stream_split_matches_whole() ->
+    triq:numtests(
+        ?SPLIT_NUMTESTS,
+        ?FORALL(
+            {Lead, Units, Trailers, Cuts},
+            {lead_gen(), units_gen(), trailers_gen(), cuts_gen()},
+            begin
+                {ok, Server} = init_server_with_settings(),
+                HeadersFrame = headers_frame(request_headers()),
+                TrailersFrames = [headers_frame(T) || T <- Trailers],
+                Wire = iolist_to_binary(
+                    [Lead, HeadersFrame, [unit_frame(U) || U <- Units], TrailersFrames]
+                ),
+                Bound = lists:max([
+                    ?SPLIT_HEADER_BOUND, byte_size(HeadersFrame) | [byte_size(F) || F <- TrailersFrames]
+                ]),
+                {ok, Whole, _, _} = nhttp_h3:recv(Server, 0, Wire, fin),
+                Fed = feed(Server, split_at(Wire, Cuts), Bound, []),
+                ?WHENFAIL(
+                    ct:pal("units ~P~nwhole ~P~nfed ~P", [Units, 8, Whole, 8, Fed, 8]),
+                    Fed =/= bound_exceeded andalso project(Whole) =:= project(Fed)
+                )
+            end
+        )
     ).
 
 -spec prop_request_stream_no_crash() -> triq:property().
@@ -137,9 +173,108 @@ h3_setting_gen() ->
         {enable_connect_protocol, bool()}
     ]).
 
+-type unit() :: {data, binary()} | {unknown, non_neg_integer(), binary()}.
+
+-spec lead_gen() -> triq_dom:domain().
+lead_gen() ->
+    oneof([<<>>, ?LET(U, unknown_unit_gen(), iolist_to_binary(unit_frame(U)))]).
+
+-spec units_gen() -> triq_dom:domain().
+units_gen() ->
+    ?LET(N, int(0, ?SPLIT_UNITS_MAX), vector(N, unit_gen())).
+
+-spec unit_gen() -> triq_dom:domain().
+unit_gen() ->
+    frequency([
+        {3, ?LET(N, int(0, ?SPLIT_DATA_MAX), ?LET(P, binary(N), {data, P}))},
+        {1, unknown_unit_gen()}
+    ]).
+
+-spec unknown_unit_gen() -> triq_dom:domain().
+unknown_unit_gen() ->
+    ?LET(
+        {K, N},
+        {int(0, 1000), int(0, ?SPLIT_UNKNOWN_MAX)},
+        ?LET(P, binary(N), {unknown, ?GREASE_STEP * K + ?GREASE_BASE, P})
+    ).
+
+-spec trailers_gen() -> triq_dom:domain().
+trailers_gen() ->
+    oneof([[], [[{<<"x-checksum">>, <<"abc">>}]]]).
+
+-spec cuts_gen() -> triq_dom:domain().
+cuts_gen() ->
+    ?LET(N, int(0, ?SPLIT_CUTS_MAX), vector(N, int(0, 1 bsl 30))).
+
 %%%-----------------------------------------------------------------------------
 %%% HELPERS
 %%%-----------------------------------------------------------------------------
+
+-spec feed(nhttp_h3:conn(), [binary(), ...], pos_integer(), [nhttp_h3:event()]) ->
+    [nhttp_h3:event()] | bound_exceeded | {error, nhttp_h3:h3_error()}.
+feed(Conn, [Piece | Rest], Bound, Acc) ->
+    Fin =
+        case Rest of
+            [] -> fin;
+            _ -> nofin
+        end,
+    case nhttp_h3:recv(Conn, 0, Piece, Fin) of
+        {ok, Events, Next, _} ->
+            Acc1 = lists:reverse(Events, Acc),
+            case {nhttp_h3:buffered(Next, 0) =< Bound, Rest} of
+                {false, _} -> bound_exceeded;
+                {true, []} -> lists:reverse(Acc1);
+                {true, _} -> feed(Next, Rest, Bound, Acc1)
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+-spec headers_frame(nhttp_lib:headers()) -> binary().
+headers_frame(Headers) ->
+    {ok, Enc} = nhttp_qpack:new_encoder(#{max_table_capacity => 0, max_blocked_streams => 0}),
+    {ok, _, _, FieldSection} = nhttp_qpack:encode_field_section(Enc, 0, Headers),
+    {ok, Frame} = nhttp_h3_frame:headers(FieldSection),
+    iolist_to_binary(Frame).
+
+-spec project([nhttp_h3:event()] | {error, nhttp_h3:h3_error()}) ->
+    {[nhttp_h3:event()], binary(), non_neg_integer()} | {error, nhttp_h3:h3_error()}.
+project({error, _} = Error) ->
+    Error;
+project(Events) ->
+    {
+        [E || E <- Events, element(1, E) =/= data],
+        iolist_to_binary([D || {data, _, D, _} <- Events]),
+        length([fin || {data, _, _, fin} <- Events])
+    }.
+
+-spec request_headers() -> nhttp_lib:headers().
+request_headers() ->
+    [
+        {<<":method">>, <<"POST">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":path">>, <<"/upload">>},
+        {<<":authority">>, <<"example.com">>}
+    ].
+
+-spec split_at(binary(), [non_neg_integer()]) -> [binary(), ...].
+split_at(Wire, Cuts) ->
+    Size = byte_size(Wire),
+    Points = lists:usort([C rem Size || C <- Cuts, Size > 0, C rem Size > 0]),
+    split_points(Wire, 0, Points).
+
+-spec split_points(binary(), non_neg_integer(), [pos_integer()]) -> [binary(), ...].
+split_points(Wire, From, []) ->
+    [binary:part(Wire, From, byte_size(Wire) - From)];
+split_points(Wire, From, [Point | Rest]) ->
+    [binary:part(Wire, From, Point - From) | split_points(Wire, Point, Rest)].
+
+-spec unit_frame(unit()) -> iodata().
+unit_frame({data, Payload}) ->
+    {ok, Frame} = nhttp_h3_frame:data(Payload),
+    Frame;
+unit_frame({unknown, Type, Payload}) ->
+    [nquic_varint:encode(Type), nquic_varint:encode(byte_size(Payload)), Payload].
 
 -spec init_server_with_settings() -> {ok, nhttp_h3:conn()}.
 init_server_with_settings() ->

@@ -7,9 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nhttp_h3:buffered/2` returns the octets of a stream that the codec holds.
+  The count is a partial frame header, a partial stream type, or a partial
+  HEADERS, PUSH_PROMISE or control frame.
+- `nhttp_h3:stream_ignored/2` names a unidirectional stream that the codec
+  ignores: an unknown or reserved stream type, or a push stream on a client.
+  The caller can stop it (RFC 9114 Section 6.2.3).
+- `nhttp_h3_frame:decode_header/1` decodes the Type and Length fields of a
+  frame. `nhttp_h3_frame:decode_payload/2` decodes the payload of a frame
+  whose header was read.
+
 ### Changed
 
 - Requires nquic 1.3.0
+- `nhttp_h3:recv/4` gives the payload of a DATA frame as it arrives. One DATA
+  frame can give several `data` events. The event type does not change. A
+  `data` event holds a sub-binary of the data given to `recv/4`.
+- `nhttp_h3:recv/4` checks the frame type against the stream type when the
+  frame header arrives, before any payload octet.
+
+### Fixed
+
+- `nhttp_h3` buffered a DATA frame and a frame of an unknown type until the
+  whole frame arrived, with no bound, and copied the buffer on each new
+  piece. DATA payload now goes to the caller as it arrives, and the payload
+  of an unknown frame type is skipped (RFC 9114 Section 9).
+- A HEADERS or PUSH_PROMISE frame above the local `max_field_section_size`,
+  or above 65536 octets when it is `infinity`, is a stream error of type
+  `h3_message_error` (RFC 9114 Section 10.5.1). A SETTINGS frame above 65536
+  octets is a connection error of type `h3_excessive_load`. A GOAWAY,
+  MAX_PUSH_ID or CANCEL_PUSH frame with a payload above 8 octets is a
+  connection error of type `h3_frame_error` (RFC 9114 Section 7.1). Each
+  error comes when the frame header arrives.
+- A stream that ends inside a frame is a connection error of type
+  `h3_frame_error` (RFC 9114 Section 7.1). It gave no error before.
+- A `content-length` mismatch is found on the DATA piece that crosses the
+  length, not at the end of the DATA frame.
 
 ## [2.2.0]
 

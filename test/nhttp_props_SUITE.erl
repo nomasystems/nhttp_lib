@@ -161,7 +161,8 @@ groups() ->
             h3_headers_roundtrip,
             h3_settings_roundtrip,
             h3_request_stream_no_crash,
-            h3_uni_stream_no_crash
+            h3_uni_stream_no_crash,
+            h3_request_stream_split_matches_whole
         ]},
         {ws_props, [parallel], [
             ws_unmasked_roundtrip,
@@ -566,6 +567,9 @@ h3_request_stream_no_crash(Config) ->
 
 h3_uni_stream_no_crash(Config) ->
     run_property(nhttp_h3_props, prop_uni_stream_no_crash, Config).
+
+h3_request_stream_split_matches_whole(Config) ->
+    run_property(nhttp_h3_props, prop_request_stream_split_matches_whole, Config).
 
 %%%-----------------------------------------------------------------------------
 %%% WEBSOCKET PROPERTY TESTS
