@@ -9,6 +9,53 @@ Exercised via nhttp_props_SUITE.
 
 -include_lib("triq/include/triq.hrl").
 
+-spec prop_extract_response_pseudo_accepts_exactly_valid_status() -> triq:property().
+prop_extract_response_pseudo_accepts_exactly_valid_status() ->
+    ?FORALL(
+        Value,
+        status_value_gen(),
+        begin
+            Accepted =
+                case nhttp_msg:extract_response_pseudo([{<<":status">>, Value}]) of
+                    {ok, {Status, []}} -> {yes, Status};
+                    {error, invalid_status} -> no
+                end,
+            Accepted =:= reference_status(Value)
+        end
+    ).
+
+-spec prop_extract_response_pseudo_missing_status() -> triq:property().
+prop_extract_response_pseudo_missing_status() ->
+    ?FORALL(
+        Regulars,
+        regular_headers_gen(),
+        nhttp_msg:extract_response_pseudo(Regulars) =:= {error, missing_status}
+    ).
+
+-doc """
+RFC 9113 Section 8.3.2 and RFC 9114 Section 4.3.2: `:status` is a
+string of three digits. RFC 9110 Section 15.1: the first digit
+selects one of exactly five response classes, so the accepted range
+is 100 to 599. The properties below state that no peer-supplied
+value can raise, and that the accepted set is exactly that range.
+""".
+-spec prop_extract_response_pseudo_never_raises() -> triq:property().
+prop_extract_response_pseudo_never_raises() ->
+    ?FORALL(
+        {Value, Regulars},
+        {status_value_gen(), regular_headers_gen()},
+        begin
+            Headers = [{<<":status">>, Value} | Regulars],
+            case nhttp_msg:extract_response_pseudo(Headers) of
+                {ok, {Status, Filtered}} ->
+                    is_integer(Status) andalso Status >= 100 andalso Status =< 599 andalso
+                        Filtered =:= Regulars;
+                {error, Reason} ->
+                    lists:member(Reason, [invalid_status, missing_status])
+            end
+        end
+    ).
+
 -spec prop_validate_request_pseudo_shape_no_crash() -> triq:property().
 prop_validate_request_pseudo_shape_no_crash() ->
     ?FORALL(
@@ -42,58 +89,19 @@ prop_validate_request_pseudo_shape_valid_roundtrip() ->
         )
     ).
 
-%% RFC 9113 Section 8.3.2 and RFC 9114 Section 4.3.2: `:status` is a
-%% string of three digits. RFC 9110 Section 15.1: the first digit
-%% selects one of exactly five response classes, so the accepted range
-%% is 100 to 599. The properties below state that no peer-supplied
-%% value can raise, and that the accepted set is exactly that range.
-
--spec prop_extract_response_pseudo_never_raises() -> triq:property().
-prop_extract_response_pseudo_never_raises() ->
-    ?FORALL(
-        {Value, Regulars},
-        {status_value_gen(), regular_headers_gen()},
-        begin
-            Headers = [{<<":status">>, Value} | Regulars],
-            case nhttp_msg:extract_response_pseudo(Headers) of
-                {ok, {Status, Filtered}} ->
-                    is_integer(Status) andalso Status >= 100 andalso Status =< 599 andalso
-                        Filtered =:= Regulars;
-                {error, Reason} ->
-                    lists:member(Reason, [invalid_status, missing_status])
-            end
-        end
-    ).
-
--spec prop_extract_response_pseudo_accepts_exactly_valid_status() -> triq:property().
-prop_extract_response_pseudo_accepts_exactly_valid_status() ->
-    ?FORALL(
-        Value,
-        status_value_gen(),
-        begin
-            Accepted =
-                case nhttp_msg:extract_response_pseudo([{<<":status">>, Value}]) of
-                    {ok, {Status, []}} -> {yes, Status};
-                    {error, invalid_status} -> no
-                end,
-            Accepted =:= reference_status(Value)
-        end
-    ).
-
--spec prop_extract_response_pseudo_missing_status() -> triq:property().
-prop_extract_response_pseudo_missing_status() ->
-    ?FORALL(
-        Regulars,
-        regular_headers_gen(),
-        nhttp_msg:extract_response_pseudo(Regulars) =:= {error, missing_status}
-    ).
-
 %%%-----------------------------------------------------------------------------
-%%% Helpers
+%% HELPERS
 %%%-----------------------------------------------------------------------------
+expected_shape_keys(Shape) ->
+    lists:all(
+        fun(K) -> maps:is_key(K, Shape) end,
+        [method, scheme, path, authority, host, protocol, headers]
+    ).
 
-%% Independent restatement of the rule, written without reference to
-%% the implementation. Three bytes, all ASCII digits, first digit 1-5.
+-doc """
+Independent restatement of the rule, written without reference to
+the implementation. Three bytes, all ASCII digits, first digit 1-5.
+""".
 reference_status(<<D1, D2, D3>>) when
     D1 >= $1, D1 =< $5, D2 >= $0, D2 =< $9, D3 >= $0, D3 =< $9
 ->
@@ -113,12 +121,6 @@ shape_error_atoms() ->
         authority_host_mismatch
     ].
 
-expected_shape_keys(Shape) ->
-    lists:all(
-        fun(K) -> maps:is_key(K, Shape) end,
-        [method, scheme, path, authority, host, protocol, headers]
-    ).
-
 valid_shape_invariants(Pseudos, _Regulars, Shape) ->
     Method = maps:get(method, Shape),
     Scheme = maps:get(scheme, Shape),
@@ -128,27 +130,47 @@ valid_shape_invariants(Pseudos, _Regulars, Shape) ->
     SchemeOk = Scheme =:= proplists:get_value(<<":scheme">>, Pseudos),
     PathOk = Path =:= proplists:get_value(<<":path">>, Pseudos),
     Headers = maps:get(headers, Shape),
-    NoPseudosInHeaders = not lists:any(
-        fun({<<$:, _/binary>>, _}) -> true; (_) -> false end,
-        Headers
-    ),
+    NoPseudosInHeaders =
+        not lists:any(
+            fun
+                ({<<$:, _/binary>>, _}) -> true;
+                (_) -> false
+            end,
+            Headers
+        ),
     MethodOk andalso SchemeOk andalso PathOk andalso NoPseudosInHeaders andalso
         is_list(PseudoNames).
 
 %%%-----------------------------------------------------------------------------
-%%% Generators
+%% GENERATORS
 %%%-----------------------------------------------------------------------------
+authority_opt_gen() ->
+    oneof([undefined, <<"example.com">>, <<"example.com:8443">>, <<"host.local">>]).
+
+digit_byte_gen() ->
+    choose($0, $9).
+
+header_gen() ->
+    {
+        oneof([
+            binary(),
+            pseudo_name_gen(),
+            regular_name_gen()
+        ]),
+        binary()
+    }.
 
 headers_gen() ->
     list(header_gen()).
 
-header_gen() ->
-    {oneof([
-        binary(),
-        pseudo_name_gen(),
-        regular_name_gen()
-    ]),
-        binary()}.
+method_gen() ->
+    oneof([<<"GET">>, <<"POST">>, <<"PUT">>, <<"DELETE">>, <<"CONNECT">>, <<"HEAD">>]).
+
+non_empty_path_gen() ->
+    oneof([<<"/">>, <<"/index">>, <<"/api/v1">>, <<"/foo?bar=baz">>]).
+
+protocol_opt_gen() ->
+    oneof([undefined, <<"websocket">>]).
 
 pseudo_name_gen() ->
     oneof([
@@ -159,6 +181,12 @@ pseudo_name_gen() ->
         <<":protocol">>,
         <<":bogus">>
     ]).
+
+regular_header_gen() ->
+    {oneof([<<"x-foo">>, <<"accept">>, <<"user-agent">>, <<"content-type">>]), binary()}.
+
+regular_headers_gen() ->
+    list(regular_header_gen()).
 
 regular_name_gen() ->
     oneof([
@@ -172,45 +200,14 @@ regular_name_gen() ->
         <<"content-length">>
     ]).
 
-valid_pseudo_set_gen() ->
-    ?LET(
-        {Method, Scheme, Path, AuthorityOpt, ProtocolOpt},
-        {method_gen(), scheme_gen(), non_empty_path_gen(), authority_opt_gen(), protocol_opt_gen()},
-        begin
-            Base = [
-                {<<":method">>, Method},
-                {<<":scheme">>, Scheme},
-                {<<":path">>, Path}
-            ],
-            WithAuth = case AuthorityOpt of
-                undefined -> Base;
-                A -> Base ++ [{<<":authority">>, A}]
-            end,
-            case ProtocolOpt of
-                undefined -> WithAuth;
-                P -> WithAuth ++ [{<<":protocol">>, P}]
-            end
-        end
-    ).
-
-method_gen() ->
-    oneof([<<"GET">>, <<"POST">>, <<"PUT">>, <<"DELETE">>, <<"CONNECT">>, <<"HEAD">>]).
-
 scheme_gen() ->
     oneof([<<"http">>, <<"https">>]).
 
-non_empty_path_gen() ->
-    oneof([<<"/">>, <<"/index">>, <<"/api/v1">>, <<"/foo?bar=baz">>]).
-
-authority_opt_gen() ->
-    oneof([undefined, <<"example.com">>, <<"example.com:8443">>, <<"host.local">>]).
-
-protocol_opt_gen() ->
-    oneof([undefined, <<"websocket">>]).
-
-%% Mixes wholly arbitrary binaries with shapes that sit on the accept
-%% boundary, so the generator reaches the interesting cases without
-%% relying on `binary()` to produce a three-byte digit run by chance.
+-doc """
+Mixes wholly arbitrary binaries with shapes that sit on the accept
+boundary, so the generator reaches the interesting cases without
+relying on `binary()` to produce a three-byte digit run by chance.
+""".
 status_value_gen() ->
     oneof([
         binary(),
@@ -221,12 +218,24 @@ status_value_gen() ->
         oneof([<<>>, <<"200">>, <<"099">>, <<"600">>, <<"+200">>, <<"-200">>, <<" 200">>])
     ]).
 
-digit_byte_gen() ->
-    choose($0, $9).
-
-regular_headers_gen() ->
-    list(regular_header_gen()).
-
-regular_header_gen() ->
-    {oneof([<<"x-foo">>, <<"accept">>, <<"user-agent">>, <<"content-type">>]),
-        binary()}.
+valid_pseudo_set_gen() ->
+    ?LET(
+        {Method, Scheme, Path, AuthorityOpt, ProtocolOpt},
+        {method_gen(), scheme_gen(), non_empty_path_gen(), authority_opt_gen(), protocol_opt_gen()},
+        begin
+            Base = [
+                {<<":method">>, Method},
+                {<<":scheme">>, Scheme},
+                {<<":path">>, Path}
+            ],
+            WithAuth =
+                case AuthorityOpt of
+                    undefined -> Base;
+                    A -> Base ++ [{<<":authority">>, A}]
+                end,
+            case ProtocolOpt of
+                undefined -> WithAuth;
+                P -> WithAuth ++ [{<<":protocol">>, P}]
+            end
+        end
+    ).

@@ -17,9 +17,8 @@ Run with: rebar3 ct --suite=test/compliance/nhttp_h2_rfc9113_frames_SUITE
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, section_4_frame_format},
@@ -35,6 +34,12 @@ all() ->
         {group, section_6_10_continuation},
         {group, section_7_error_codes}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
 
 groups() ->
     [
@@ -118,38 +123,33 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 %%%-----------------------------------------------------------------------------
-%%% Section 4 - Frame Format
+%% SECTION 4 - FRAME FORMAT
 %%%-----------------------------------------------------------------------------
-
-incomplete_header_yields_more(_Config) ->
-    {more, _} = nhttp_h2_frame:decode(<<0, 0, 0, 0>>),
-    ok.
-
 frame_exceeding_max_size_is_frame_size_error(_Config) ->
     Frame = <<16385:24, 16#00:8, 0:8, 0:1, 1:31, 0:(16385 * 8)>>,
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-%% RFC9113-4.2-2: "An endpoint MUST send an error code of FRAME_SIZE_ERROR if a
-%% frame exceeds the size defined in SETTINGS_MAX_FRAME_SIZE". The length sits
-%% in the 9-octet header of Section 4.1, so the payload need not arrive first.
+-doc """
+RFC9113-4.2-2: "An endpoint MUST send an error code of FRAME_SIZE_ERROR if a
+frame exceeds the size defined in SETTINGS_MAX_FRAME_SIZE". The length sits
+in the 9-octet header of Section 4.1, so the payload need not arrive first.
+""".
 frame_size_error_comes_from_the_header_alone(_Config) ->
     Header = <<16#ffffff:24, 16#00:8, 0:8, 0:1, 1:31>>,
     ?assertEqual(9, byte_size(Header)),
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Header, 16384),
+    ok.
+
+incomplete_header_yields_more(_Config) ->
+    {more, _} = nhttp_h2_frame:decode(<<0, 0, 0, 0>>),
     ok.
 
 reserved_bit_ignored_on_decode(_Config) ->
@@ -163,8 +163,17 @@ undefined_flag_bits_ignored(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% Section 6.1 - DATA
+%% SECTION 6.1 - DATA
 %%%-----------------------------------------------------------------------------
+data_empty_payload_with_end_stream(_Config) ->
+    Frame = <<0:24, 16#00:8, 16#01:8, 0:1, 3:31>>,
+    {ok, {data, 3, fin, <<>>}, 9} = nhttp_h2_frame:decode(Frame),
+    ok.
+
+data_good_with_padding(_Config) ->
+    Frame = <<5:24, 16#00:8, 16#08:8, 0:1, 1:31, 2:8, "ab", 0, 0>>,
+    {ok, {data, 1, nofin, <<"ab">>}, 14} = nhttp_h2_frame:decode(Frame),
+    ok.
 
 data_on_stream_zero_is_protocol_error(_Config) ->
     Frame = <<0:24, 16#00:8, 0:8, 0:32>>,
@@ -181,40 +190,9 @@ data_padding_exceeds_length_is_protocol_error(_Config) ->
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-data_good_with_padding(_Config) ->
-    Frame = <<5:24, 16#00:8, 16#08:8, 0:1, 1:31, 2:8, "ab", 0, 0>>,
-    {ok, {data, 1, nofin, <<"ab">>}, 14} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-data_empty_payload_with_end_stream(_Config) ->
-    Frame = <<0:24, 16#00:8, 16#01:8, 0:1, 3:31>>,
-    {ok, {data, 3, fin, <<>>}, 9} = nhttp_h2_frame:decode(Frame),
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% Section 6.2 - HEADERS
+%% SECTION 6.2 - HEADERS
 %%%-----------------------------------------------------------------------------
-
-headers_on_stream_zero_is_protocol_error(_Config) ->
-    Frame = <<0:24, 16#01:8, 16#04:8, 0:32>>,
-    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-headers_with_priority_self_dependency_is_protocol_error(_Config) ->
-    Frame = <<5:24, 16#01:8, 16#24:8, 0:1, 1:31, 0:1, 1:31, 0:8>>,
-    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-headers_with_priority_length_below_five_is_frame_size_error(_Config) ->
-    Frame = <<4:24, 16#01:8, 16#20:8, 0:1, 1:31, 0:32>>,
-    {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-headers_padding_exceeds_payload_is_protocol_error(_Config) ->
-    Frame = <<2:24, 16#01:8, 16#08:8, 0:1, 1:31, 5:8, "x">>,
-    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
 headers_good_no_flags(_Config) ->
     Frame = <<1:24, 16#01:8, 0:8, 0:1, 1:31, 16#82>>,
     {ok, {headers, 1, nofin, nofin, <<16#82>>}, 10} = nhttp_h2_frame:decode(Frame),
@@ -225,18 +203,38 @@ headers_good_with_priority(_Config) ->
     {ok, {headers, 1, nofin, fin, #{}, <<16#82>>}, 15} = nhttp_h2_frame:decode(Frame),
     ok.
 
+headers_on_stream_zero_is_protocol_error(_Config) ->
+    Frame = <<0:24, 16#01:8, 16#04:8, 0:32>>,
+    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
+headers_padding_exceeds_payload_is_protocol_error(_Config) ->
+    Frame = <<2:24, 16#01:8, 16#08:8, 0:1, 1:31, 5:8, "x">>,
+    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
+headers_with_priority_length_below_five_is_frame_size_error(_Config) ->
+    Frame = <<4:24, 16#01:8, 16#20:8, 0:1, 1:31, 0:32>>,
+    {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
+headers_with_priority_self_dependency_is_protocol_error(_Config) ->
+    Frame = <<5:24, 16#01:8, 16#24:8, 0:1, 1:31, 0:1, 1:31, 0:8>>,
+    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
 %%%-----------------------------------------------------------------------------
-%%% Section 6.3 - PRIORITY
+%% SECTION 6.3 - PRIORITY
 %%%-----------------------------------------------------------------------------
+priority_good(_Config) ->
+    Frame = <<5:24, 16#02:8, 0:8, 0:1, 1:31, 1:1, 3:31, 14:8>>,
+    {ok, {priority, 1, #{exclusive := true, stream_dependency := 3, weight := 15}}, 14} =
+        nhttp_h2_frame:decode(Frame),
+    ok.
 
 priority_on_stream_zero_is_protocol_error(_Config) ->
     Frame = <<5:24, 16#02:8, 0:8, 0:32, 0:40>>,
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-priority_wrong_length_is_stream_error(_Config) ->
-    Frame = <<4:24, 16#02:8, 0:8, 0:1, 1:31, 0:32>>,
-    {error, {stream_error, 1, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
 priority_self_dependency_is_stream_error(_Config) ->
@@ -244,15 +242,18 @@ priority_self_dependency_is_stream_error(_Config) ->
     {error, {stream_error, 7, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-priority_good(_Config) ->
-    Frame = <<5:24, 16#02:8, 0:8, 0:1, 1:31, 1:1, 3:31, 14:8>>,
-    {ok, {priority, 1, #{exclusive := true, stream_dependency := 3, weight := 15}}, 14} =
-        nhttp_h2_frame:decode(Frame),
+priority_wrong_length_is_stream_error(_Config) ->
+    Frame = <<4:24, 16#02:8, 0:8, 0:1, 1:31, 0:32>>,
+    {error, {stream_error, 1, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% Section 6.4 - RST_STREAM
+%% SECTION 6.4 - RST_STREAM
 %%%-----------------------------------------------------------------------------
+rst_stream_good(_Config) ->
+    Frame = <<4:24, 16#03:8, 0:8, 0:1, 1:31, 8:32>>,
+    {ok, {rst_stream, 1, cancel}, 13} = nhttp_h2_frame:decode(Frame),
+    ok.
 
 rst_stream_on_stream_zero_is_protocol_error(_Config) ->
     Frame = <<4:24, 16#03:8, 0:8, 0:32, 0:32>>,
@@ -264,27 +265,16 @@ rst_stream_wrong_length_is_frame_size_error(_Config) ->
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-rst_stream_good(_Config) ->
-    Frame = <<4:24, 16#03:8, 0:8, 0:1, 1:31, 8:32>>,
-    {ok, {rst_stream, 1, cancel}, 13} = nhttp_h2_frame:decode(Frame),
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% Section 6.5 - SETTINGS
+%% SECTION 6.5 - SETTINGS
 %%%-----------------------------------------------------------------------------
-
-settings_on_non_zero_stream_is_protocol_error(_Config) ->
-    Frame = <<0:24, 16#04:8, 0:8, 0:1, 1:31>>,
-    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+settings_ack_good(_Config) ->
+    Frame = <<0:24, 16#04:8, 16#01:8, 0:32>>,
+    {ok, settings_ack, 9} = nhttp_h2_frame:decode(Frame),
     ok.
 
 settings_ack_with_payload_is_frame_size_error(_Config) ->
     Frame = <<6:24, 16#04:8, 16#01:8, 0:32, 0:48>>,
-    {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-settings_length_not_multiple_of_six_is_frame_size_error(_Config) ->
-    Frame = <<5:24, 16#04:8, 0:8, 0:32, 0:40>>,
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
@@ -298,13 +288,33 @@ settings_initial_window_size_overflow_is_flow_control_error(_Config) ->
     {error, {connection_error, flow_control_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
+settings_length_not_multiple_of_six_is_frame_size_error(_Config) ->
+    Frame = <<5:24, 16#04:8, 0:8, 0:32, 0:40>>,
+    {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
+settings_max_frame_size_above_max_is_protocol_error(_Config) ->
+    Frame = <<6:24, 16#04:8, 0:8, 0:32, 16#0005:16, 16#1000000:32>>,
+    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
 settings_max_frame_size_below_min_is_protocol_error(_Config) ->
     Frame = <<6:24, 16#04:8, 0:8, 0:32, 16#0005:16, 1024:32>>,
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-settings_max_frame_size_above_max_is_protocol_error(_Config) ->
-    Frame = <<6:24, 16#04:8, 0:8, 0:32, 16#0005:16, 16#1000000:32>>,
+settings_multiple_params_good(_Config) ->
+    Frame =
+        <<18:24, 16#04:8, 0:8, 0:32, 16#0001:16, 4096:32, 16#0003:16, 100:32, 16#0005:16,
+            16384:32>>,
+    {ok, {settings, Settings}, 27} = nhttp_h2_frame:decode(Frame),
+    ?assertEqual(4096, maps:get(header_table_size, Settings)),
+    ?assertEqual(100, maps:get(max_concurrent_streams, Settings)),
+    ?assertEqual(16384, maps:get(max_frame_size, Settings)),
+    ok.
+
+settings_on_non_zero_stream_is_protocol_error(_Config) ->
+    Frame = <<0:24, 16#04:8, 0:8, 0:1, 1:31>>,
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
@@ -314,30 +324,12 @@ settings_unknown_identifier_ignored(_Config) ->
     ?assertEqual(#{}, Settings),
     ok.
 
-settings_ack_good(_Config) ->
-    Frame = <<0:24, 16#04:8, 16#01:8, 0:32>>,
-    {ok, settings_ack, 9} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-settings_multiple_params_good(_Config) ->
-    Frame =
-        <<18:24, 16#04:8, 0:8, 0:32,
-            16#0001:16, 4096:32,
-            16#0003:16, 100:32,
-            16#0005:16, 16384:32>>,
-    {ok, {settings, Settings}, 27} = nhttp_h2_frame:decode(Frame),
-    ?assertEqual(4096, maps:get(header_table_size, Settings)),
-    ?assertEqual(100, maps:get(max_concurrent_streams, Settings)),
-    ?assertEqual(16384, maps:get(max_frame_size, Settings)),
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% Section 6.6 - PUSH_PROMISE
+%% SECTION 6.6 - PUSH_PROMISE
 %%%-----------------------------------------------------------------------------
-
-push_promise_on_stream_zero_is_protocol_error(_Config) ->
-    Frame = <<4:24, 16#05:8, 16#04:8, 0:32, 0:1, 2:31>>,
-    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+push_promise_good(_Config) ->
+    Frame = <<5:24, 16#05:8, 16#04:8, 0:1, 1:31, 0:1, 2:31, 16#82>>,
+    {ok, {push_promise, 1, fin, 2, <<16#82>>}, 14} = nhttp_h2_frame:decode(Frame),
     ok.
 
 push_promise_length_below_four_is_frame_size_error(_Config) ->
@@ -345,19 +337,28 @@ push_promise_length_below_four_is_frame_size_error(_Config) ->
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
+push_promise_on_stream_zero_is_protocol_error(_Config) ->
+    Frame = <<4:24, 16#05:8, 16#04:8, 0:32, 0:1, 2:31>>,
+    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
 push_promise_padding_exceeds_payload_is_protocol_error(_Config) ->
     Frame = <<5:24, 16#05:8, 16#0C:8, 0:1, 1:31, 10:8, 0:1, 2:31>>,
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-push_promise_good(_Config) ->
-    Frame = <<5:24, 16#05:8, 16#04:8, 0:1, 1:31, 0:1, 2:31, 16#82>>,
-    {ok, {push_promise, 1, fin, 2, <<16#82>>}, 14} = nhttp_h2_frame:decode(Frame),
+%%%-----------------------------------------------------------------------------
+%% SECTION 6.7 - PING
+%%%-----------------------------------------------------------------------------
+ping_ack_good(_Config) ->
+    Frame = <<8:24, 16#06:8, 16#01:8, 0:32, 1, 2, 3, 4, 5, 6, 7, 8>>,
+    {ok, {ping_ack, <<1, 2, 3, 4, 5, 6, 7, 8>>}, 17} = nhttp_h2_frame:decode(Frame),
     ok.
 
-%%%-----------------------------------------------------------------------------
-%%% Section 6.7 - PING
-%%%-----------------------------------------------------------------------------
+ping_good(_Config) ->
+    Frame = <<8:24, 16#06:8, 0:8, 0:32, 1, 2, 3, 4, 5, 6, 7, 8>>,
+    {ok, {ping, <<1, 2, 3, 4, 5, 6, 7, 8>>}, 17} = nhttp_h2_frame:decode(Frame),
+    ok.
 
 ping_on_non_zero_stream_is_protocol_error(_Config) ->
     Frame = <<8:24, 16#06:8, 0:8, 0:1, 1:31, 0, 0, 0, 0, 0, 0, 0, 0>>,
@@ -369,23 +370,12 @@ ping_wrong_length_is_frame_size_error(_Config) ->
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-ping_good(_Config) ->
-    Frame = <<8:24, 16#06:8, 0:8, 0:32, 1, 2, 3, 4, 5, 6, 7, 8>>,
-    {ok, {ping, <<1, 2, 3, 4, 5, 6, 7, 8>>}, 17} = nhttp_h2_frame:decode(Frame),
-    ok.
-
-ping_ack_good(_Config) ->
-    Frame = <<8:24, 16#06:8, 16#01:8, 0:32, 1, 2, 3, 4, 5, 6, 7, 8>>,
-    {ok, {ping_ack, <<1, 2, 3, 4, 5, 6, 7, 8>>}, 17} = nhttp_h2_frame:decode(Frame),
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% Section 6.8 - GOAWAY
+%% SECTION 6.8 - GOAWAY
 %%%-----------------------------------------------------------------------------
-
-goaway_on_non_zero_stream_is_protocol_error(_Config) ->
-    Frame = <<8:24, 16#07:8, 0:8, 0:1, 1:31, 0:32, 0:32>>,
-    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
+goaway_good(_Config) ->
+    Frame = <<8:24, 16#07:8, 0:8, 0:32, 0:1, 7:31, 0:32>>,
+    {ok, {goaway, 7, no_error, <<>>}, 17} = nhttp_h2_frame:decode(Frame),
     ok.
 
 goaway_length_below_eight_is_frame_size_error(_Config) ->
@@ -393,9 +383,9 @@ goaway_length_below_eight_is_frame_size_error(_Config) ->
     {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-goaway_good(_Config) ->
-    Frame = <<8:24, 16#07:8, 0:8, 0:32, 0:1, 7:31, 0:32>>,
-    {ok, {goaway, 7, no_error, <<>>}, 17} = nhttp_h2_frame:decode(Frame),
+goaway_on_non_zero_stream_is_protocol_error(_Config) ->
+    Frame = <<8:24, 16#07:8, 0:8, 0:1, 1:31, 0:32, 0:32>>,
+    {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
 goaway_with_debug_data(_Config) ->
@@ -407,14 +397,8 @@ goaway_with_debug_data(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% Section 6.9 - WINDOW_UPDATE
+%% SECTION 6.9 - WINDOW_UPDATE
 %%%-----------------------------------------------------------------------------
-
-window_update_wrong_length_is_frame_size_error(_Config) ->
-    Frame = <<5:24, 16#08:8, 0:8, 0:32, 0:1, 10:31, 0:8>>,
-    {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
-    ok.
-
 connection_window_update_zero_is_protocol_error(_Config) ->
     Frame = <<4:24, 16#08:8, 0:8, 0:32, 0:1, 0:31>>,
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
@@ -435,30 +419,43 @@ window_update_stream_good(_Config) ->
     {ok, {window_update, 1, 4096}, 13} = nhttp_h2_frame:decode(Frame),
     ok.
 
+window_update_wrong_length_is_frame_size_error(_Config) ->
+    Frame = <<5:24, 16#08:8, 0:8, 0:32, 0:1, 10:31, 0:8>>,
+    {error, {connection_error, frame_size_error, _}} = nhttp_h2_frame:decode(Frame),
+    ok.
+
 %%%-----------------------------------------------------------------------------
-%%% Section 6.10 - CONTINUATION
+%% SECTION 6.10 - CONTINUATION
 %%%-----------------------------------------------------------------------------
+continuation_good(_Config) ->
+    Frame = <<1:24, 16#09:8, 16#04:8, 0:1, 1:31, 16#82>>,
+    {ok, {continuation, 1, fin, <<16#82>>}, 10} = nhttp_h2_frame:decode(Frame),
+    ok.
 
 continuation_on_stream_zero_is_protocol_error(_Config) ->
     Frame = <<0:24, 16#09:8, 16#04:8, 0:32>>,
     {error, {connection_error, protocol_error, _}} = nhttp_h2_frame:decode(Frame),
     ok.
 
-continuation_good(_Config) ->
-    Frame = <<1:24, 16#09:8, 16#04:8, 0:1, 1:31, 16#82>>,
-    {ok, {continuation, 1, fin, <<16#82>>}, 10} = nhttp_h2_frame:decode(Frame),
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% Section 7 - Error Codes
+%% SECTION 7 - ERROR CODES
 %%%-----------------------------------------------------------------------------
-
 known_error_codes_roundtrip(_Config) ->
     Codes = [
-        no_error, protocol_error, internal_error, flow_control_error,
-        settings_timeout, stream_closed, frame_size_error, refused_stream,
-        cancel, compression_error, connect_error, enhance_your_calm,
-        inadequate_security, http_1_1_required
+        no_error,
+        protocol_error,
+        internal_error,
+        flow_control_error,
+        settings_timeout,
+        stream_closed,
+        frame_size_error,
+        refused_stream,
+        cancel,
+        compression_error,
+        connect_error,
+        enhance_your_calm,
+        inadequate_security,
+        http_1_1_required
     ],
     lists:foreach(
         fun(Code) ->

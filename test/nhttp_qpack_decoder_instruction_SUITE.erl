@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, section_ack},
@@ -20,6 +19,15 @@ all() ->
         {group, error_handling},
         {group, multiple_instructions}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -47,38 +55,18 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% SECTION ACK TESTS
+%% SECTION ACK TESTS
 %%%-----------------------------------------------------------------------------
-
-section_ack_small(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_decoder_instruction:encode_section_ack(0)
-    ),
-    ?assertMatch(<<1:1, _:7, _/binary>>, Encoded),
-    ?assertEqual(
-        {ok, {section_ack, 0}, <<>>},
-        nhttp_qpack_decoder_instruction:decode(Encoded)
-    ).
-
 section_ack_large(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_decoder_instruction:encode_section_ack(1000)
@@ -99,20 +87,19 @@ section_ack_roundtrip(_Config) ->
         nhttp_qpack_decoder_instruction:decode(Encoded)
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% STREAM CANCELLATION TESTS
-%%%-----------------------------------------------------------------------------
-
-stream_cancellation_small(_Config) ->
+section_ack_small(_Config) ->
     Encoded = iolist_to_binary(
-        nhttp_qpack_decoder_instruction:encode_stream_cancellation(1)
+        nhttp_qpack_decoder_instruction:encode_section_ack(0)
     ),
-    ?assertMatch(<<0:1, 1:1, _:6, _/binary>>, Encoded),
+    ?assertMatch(<<1:1, _:7, _/binary>>, Encoded),
     ?assertEqual(
-        {ok, {stream_cancellation, 1}, <<>>},
+        {ok, {section_ack, 0}, <<>>},
         nhttp_qpack_decoder_instruction:decode(Encoded)
     ).
 
+%%%-----------------------------------------------------------------------------
+%% STREAM CANCELLATION TESTS
+%%%-----------------------------------------------------------------------------
 stream_cancellation_large(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_decoder_instruction:encode_stream_cancellation(500)
@@ -135,20 +122,19 @@ stream_cancellation_roundtrip(_Config) ->
         nhttp_qpack_decoder_instruction:decode(Encoded)
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% INSERT COUNT INCREMENT TESTS
-%%%-----------------------------------------------------------------------------
-
-increment_small(_Config) ->
+stream_cancellation_small(_Config) ->
     Encoded = iolist_to_binary(
-        nhttp_qpack_decoder_instruction:encode_insert_count_increment(1)
+        nhttp_qpack_decoder_instruction:encode_stream_cancellation(1)
     ),
-    ?assertMatch(<<0:1, 0:1, _:6, _/binary>>, Encoded),
+    ?assertMatch(<<0:1, 1:1, _:6, _/binary>>, Encoded),
     ?assertEqual(
-        {ok, {insert_count_increment, 1}, <<>>},
+        {ok, {stream_cancellation, 1}, <<>>},
         nhttp_qpack_decoder_instruction:decode(Encoded)
     ).
 
+%%%-----------------------------------------------------------------------------
+%% INSERT COUNT INCREMENT TESTS
+%%%-----------------------------------------------------------------------------
 increment_large(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_decoder_instruction:encode_insert_count_increment(
@@ -173,10 +159,19 @@ increment_roundtrip(_Config) ->
         nhttp_qpack_decoder_instruction:decode(Encoded)
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% ERROR HANDLING TESTS
-%%%-----------------------------------------------------------------------------
+increment_small(_Config) ->
+    Encoded = iolist_to_binary(
+        nhttp_qpack_decoder_instruction:encode_insert_count_increment(1)
+    ),
+    ?assertMatch(<<0:1, 0:1, _:6, _/binary>>, Encoded),
+    ?assertEqual(
+        {ok, {insert_count_increment, 1}, <<>>},
+        nhttp_qpack_decoder_instruction:decode(Encoded)
+    ).
 
+%%%-----------------------------------------------------------------------------
+%% ERROR HANDLING TESTS
+%%%-----------------------------------------------------------------------------
 decode_empty(_Config) ->
     ?assertEqual(
         {error, incomplete},
@@ -194,9 +189,8 @@ decode_truncated(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% MULTIPLE INSTRUCTIONS TESTS
+%% MULTIPLE INSTRUCTIONS TESTS
 %%%-----------------------------------------------------------------------------
-
 decode_multiple(_Config) ->
     Ack = iolist_to_binary(
         nhttp_qpack_decoder_instruction:encode_section_ack(5)

@@ -11,7 +11,7 @@ Tests cookie encoding and decoding according to RFC 6265.
 -include_lib("stdlib/include/assert.hrl").
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
 -export([
     all/0,
@@ -19,71 +19,70 @@ Tests cookie encoding and decoding according to RFC 6265.
 ]).
 
 %%%-----------------------------------------------------------------------------
-%%% TEST CASES
+%% TEST CASES
 %%%-----------------------------------------------------------------------------
 -export([
+    cookie_roundtrip/1,
     decode_cookie_empty/1,
-    decode_cookie_simple/1,
-    decode_cookie_multiple/1,
-    decode_cookie_no_value/1,
-    decode_cookie_with_spaces/1,
-    decode_cookie_special_chars/1,
     decode_cookie_empty_name/1,
     decode_cookie_multi_equals/1,
-    encode_cookie_empty/1,
-    encode_cookie_single/1,
-    encode_cookie_multiple/1,
-    cookie_roundtrip/1,
+    decode_cookie_multiple/1,
+    decode_cookie_no_value/1,
+    decode_cookie_simple/1,
+    decode_cookie_special_chars/1,
+    decode_cookie_with_spaces/1,
+    decode_set_cookie_4digit_year/1,
+    decode_set_cookie_all_attributes/1,
+    decode_set_cookie_all_months_rfc1123/1,
+    decode_set_cookie_empty_name/1,
+    decode_set_cookie_flag_unknown/1,
+    decode_set_cookie_invalid_expires/1,
+    decode_set_cookie_invalid_max_age/1,
+    decode_set_cookie_invalid_month/1,
+    decode_set_cookie_invalid_samesite/1,
+    decode_set_cookie_invalid_time/1,
+    decode_set_cookie_no_value/1,
     decode_set_cookie_simple/1,
-    decode_set_cookie_with_path/1,
+    decode_set_cookie_unknown_attribute/1,
     decode_set_cookie_with_domain/1,
+    decode_set_cookie_with_expires_2digit_year/1,
     decode_set_cookie_with_expires_rfc1123/1,
     decode_set_cookie_with_expires_rfc850/1,
-    decode_set_cookie_with_expires_2digit_year/1,
-    decode_set_cookie_with_max_age/1,
-    decode_set_cookie_with_secure/1,
     decode_set_cookie_with_http_only/1,
+    decode_set_cookie_with_max_age/1,
+    decode_set_cookie_with_path/1,
     decode_set_cookie_with_same_site/1,
-    decode_set_cookie_all_attributes/1,
-    decode_set_cookie_empty_name/1,
-    decode_set_cookie_no_value/1,
-    decode_set_cookie_invalid_max_age/1,
-    decode_set_cookie_invalid_expires/1,
-    decode_set_cookie_all_months_rfc1123/1,
-    decode_set_cookie_invalid_samesite/1,
-    decode_set_cookie_unknown_attribute/1,
-    decode_set_cookie_invalid_time/1,
-    decode_set_cookie_invalid_month/1,
-    decode_set_cookie_4digit_year/1,
-    decode_set_cookie_flag_unknown/1,
+    decode_set_cookie_with_secure/1,
+    encode_cookie_empty/1,
+    encode_cookie_multiple/1,
+    encode_cookie_rejects_crlf_value/1,
+    encode_cookie_rejects_non_token_name/1,
+    encode_cookie_single/1,
+    encode_set_cookie_accepts_quoted_value/1,
+    encode_set_cookie_all_attributes/1,
+    encode_set_cookie_false_flags/1,
+    encode_set_cookie_rejects_crlf_value/1,
+    encode_set_cookie_rejects_invalid_domain/1,
+    encode_set_cookie_rejects_invalid_path/1,
+    encode_set_cookie_rejects_non_token_name/1,
+    encode_set_cookie_rejects_semicolon_value/1,
     encode_set_cookie_simple/1,
-    encode_set_cookie_with_path/1,
     encode_set_cookie_with_domain/1,
-    encode_set_cookie_with_max_age/1,
     encode_set_cookie_with_expires/1,
     encode_set_cookie_with_expires_all_days/1,
     encode_set_cookie_with_expires_all_months/1,
-    encode_set_cookie_with_secure/1,
     encode_set_cookie_with_http_only/1,
+    encode_set_cookie_with_max_age/1,
+    encode_set_cookie_with_path/1,
     encode_set_cookie_with_same_site/1,
-    encode_set_cookie_all_attributes/1,
-    encode_set_cookie_false_flags/1,
+    encode_set_cookie_with_secure/1,
     set_cookie_roundtrip/1,
-    set_cookie_roundtrip_all_attrs/1,
-    encode_set_cookie_rejects_crlf_value/1,
-    encode_set_cookie_rejects_semicolon_value/1,
-    encode_set_cookie_rejects_non_token_name/1,
-    encode_set_cookie_accepts_quoted_value/1,
-    encode_set_cookie_rejects_invalid_path/1,
-    encode_set_cookie_rejects_invalid_domain/1,
-    encode_cookie_rejects_crlf_value/1,
-    encode_cookie_rejects_non_token_name/1
+    set_cookie_roundtrip_all_attrs/1
 ]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, decode_cookie},
@@ -167,15 +166,17 @@ groups() ->
     ].
 
 %%%-----------------------------------------------------------------------------
-%%% COOKIE HEADER DECODING TESTS
+%% COOKIE HEADER DECODING TESTS
 %%%-----------------------------------------------------------------------------
-
 decode_cookie_empty(_Config) ->
     ?assertEqual({ok, []}, nhttp_cookie:decode_cookie(<<>>)).
 
-decode_cookie_simple(_Config) ->
-    {ok, Cookies} = nhttp_cookie:decode_cookie(<<"session=abc123">>),
-    ?assertEqual([#{name => <<"session">>, value => <<"abc123">>}], Cookies).
+decode_cookie_empty_name(_Config) ->
+    ?assertEqual({error, empty_name}, nhttp_cookie:decode_cookie(<<"=value; valid=ok">>)).
+
+decode_cookie_multi_equals(_Config) ->
+    {ok, Cookies} = nhttp_cookie:decode_cookie(<<"token=abc=def=ghi">>),
+    ?assertEqual([#{name => <<"token">>, value => <<"abc=def=ghi">>}], Cookies).
 
 decode_cookie_multiple(_Config) ->
     {ok, Cookies} = nhttp_cookie:decode_cookie(<<"session=abc123; user=john; theme=dark">>),
@@ -192,15 +193,9 @@ decode_cookie_no_value(_Config) ->
     {ok, Cookies} = nhttp_cookie:decode_cookie(<<"flag">>),
     ?assertEqual([#{name => <<"flag">>, value => <<>>}], Cookies).
 
-decode_cookie_with_spaces(_Config) ->
-    {ok, Cookies} = nhttp_cookie:decode_cookie(<<"  session = abc123  ;  user=john  ">>),
-    ?assertEqual(
-        [
-            #{name => <<"session">>, value => <<"abc123">>},
-            #{name => <<"user">>, value => <<"john">>}
-        ],
-        Cookies
-    ).
+decode_cookie_simple(_Config) ->
+    {ok, Cookies} = nhttp_cookie:decode_cookie(<<"session=abc123">>),
+    ?assertEqual([#{name => <<"session">>, value => <<"abc123">>}], Cookies).
 
 decode_cookie_special_chars(_Config) ->
     {ok, Cookies} = nhttp_cookie:decode_cookie(<<"token=abc%20def; data=hello+world">>),
@@ -212,23 +207,21 @@ decode_cookie_special_chars(_Config) ->
         Cookies
     ).
 
-decode_cookie_empty_name(_Config) ->
-    ?assertEqual({error, empty_name}, nhttp_cookie:decode_cookie(<<"=value; valid=ok">>)).
-
-decode_cookie_multi_equals(_Config) ->
-    {ok, Cookies} = nhttp_cookie:decode_cookie(<<"token=abc=def=ghi">>),
-    ?assertEqual([#{name => <<"token">>, value => <<"abc=def=ghi">>}], Cookies).
+decode_cookie_with_spaces(_Config) ->
+    {ok, Cookies} = nhttp_cookie:decode_cookie(<<"  session = abc123  ;  user=john  ">>),
+    ?assertEqual(
+        [
+            #{name => <<"session">>, value => <<"abc123">>},
+            #{name => <<"user">>, value => <<"john">>}
+        ],
+        Cookies
+    ).
 
 %%%-----------------------------------------------------------------------------
-%%% COOKIE HEADER ENCODING TESTS
+%% COOKIE HEADER ENCODING TESTS
 %%%-----------------------------------------------------------------------------
-
 encode_cookie_empty(_Config) ->
     ?assertEqual({ok, <<>>}, nhttp_cookie:encode_cookie([])).
-
-encode_cookie_single(_Config) ->
-    {ok, Result} = nhttp_cookie:encode_cookie([#{name => <<"session">>, value => <<"abc123">>}]),
-    ?assertEqual(<<"session=abc123">>, Result).
 
 encode_cookie_multiple(_Config) ->
     {ok, Result} = nhttp_cookie:encode_cookie([
@@ -238,66 +231,13 @@ encode_cookie_multiple(_Config) ->
     ]),
     ?assertEqual(<<"session=abc; user=john; theme=dark">>, Result).
 
+encode_cookie_single(_Config) ->
+    {ok, Result} = nhttp_cookie:encode_cookie([#{name => <<"session">>, value => <<"abc123">>}]),
+    ?assertEqual(<<"session=abc123">>, Result).
+
 %%%-----------------------------------------------------------------------------
-%%% SET-COOKIE DECODING TESTS
+%% SET-COOKIE DECODING TESTS
 %%%-----------------------------------------------------------------------------
-
-decode_set_cookie_simple(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc123">>),
-    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
-    ?assertEqual(<<"abc123">>, maps:get(value, Cookie)).
-
-decode_set_cookie_with_path(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Path=/api">>),
-    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
-    ?assertEqual(<<"/api">>, maps:get(path, Cookie)).
-
-decode_set_cookie_with_domain(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Domain=.example.com">>),
-    ?assertEqual(<<".example.com">>, maps:get(domain, Cookie)).
-
-decode_set_cookie_with_expires_rfc1123(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Sun, 06 Nov 1994 08:49:37 GMT">>
-    ),
-    ?assertEqual({{1994, 11, 6}, {8, 49, 37}}, maps:get(expires, Cookie)).
-
-decode_set_cookie_with_expires_rfc850(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Sunday, 06-Nov-94 08:49:37 GMT">>
-    ),
-    ?assertEqual({{1994, 11, 6}, {8, 49, 37}}, maps:get(expires, Cookie)).
-
-decode_set_cookie_with_expires_2digit_year(_Config) ->
-    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Mon, 01-Jan-25 00:00:00 GMT">>
-    ),
-    ?assertEqual({{2025, 1, 1}, {0, 0, 0}}, maps:get(expires, Cookie1)),
-    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Mon, 01-Jan-99 00:00:00 GMT">>
-    ),
-    ?assertEqual({{1999, 1, 1}, {0, 0, 0}}, maps:get(expires, Cookie2)).
-
-decode_set_cookie_with_max_age(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Max-Age=3600">>),
-    ?assertEqual(3600, maps:get(max_age, Cookie)).
-
-decode_set_cookie_with_secure(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Secure">>),
-    ?assertEqual(true, maps:get(secure, Cookie)).
-
-decode_set_cookie_with_http_only(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; HttpOnly">>),
-    ?assertEqual(true, maps:get(http_only, Cookie)).
-
-decode_set_cookie_with_same_site(_Config) ->
-    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=Strict">>),
-    ?assertEqual(strict, maps:get(same_site, Cookie1)),
-    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=Lax">>),
-    ?assertEqual(lax, maps:get(same_site, Cookie2)),
-    {ok, Cookie3} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=None">>),
-    ?assertEqual(none, maps:get(same_site, Cookie3)).
-
 decode_set_cookie_all_attributes(_Config) ->
     Header =
         <<"session=abc; Path=/; Domain=.example.com; Max-Age=3600; Secure; HttpOnly; SameSite=Strict">>,
@@ -314,34 +254,109 @@ decode_set_cookie_all_attributes(_Config) ->
 decode_set_cookie_empty_name(_Config) ->
     {error, empty_name} = nhttp_cookie:decode_set_cookie(<<"=value">>).
 
-decode_set_cookie_no_value(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session">>),
-    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
-    ?assertEqual(<<>>, maps:get(value, Cookie)).
+decode_set_cookie_invalid_expires(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Expires=not-a-date">>),
+    ?assertEqual(undefined, maps:get(expires, Cookie, undefined)).
 
 decode_set_cookie_invalid_max_age(_Config) ->
     {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Max-Age=invalid">>),
     ?assertEqual(undefined, maps:get(max_age, Cookie, undefined)).
 
-decode_set_cookie_invalid_expires(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Expires=not-a-date">>),
-    ?assertEqual(undefined, maps:get(expires, Cookie, undefined)).
+decode_set_cookie_no_value(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session">>),
+    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
+    ?assertEqual(<<>>, maps:get(value, Cookie)).
+
+decode_set_cookie_simple(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc123">>),
+    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
+    ?assertEqual(<<"abc123">>, maps:get(value, Cookie)).
+
+decode_set_cookie_with_domain(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Domain=.example.com">>),
+    ?assertEqual(<<".example.com">>, maps:get(domain, Cookie)).
+
+decode_set_cookie_with_expires_2digit_year(_Config) ->
+    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Mon, 01-Jan-25 00:00:00 GMT">>
+    ),
+    ?assertEqual({{2025, 1, 1}, {0, 0, 0}}, maps:get(expires, Cookie1)),
+    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Mon, 01-Jan-99 00:00:00 GMT">>
+    ),
+    ?assertEqual({{1999, 1, 1}, {0, 0, 0}}, maps:get(expires, Cookie2)).
+
+decode_set_cookie_with_expires_rfc1123(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Sun, 06 Nov 1994 08:49:37 GMT">>
+    ),
+    ?assertEqual({{1994, 11, 6}, {8, 49, 37}}, maps:get(expires, Cookie)).
+
+decode_set_cookie_with_expires_rfc850(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Sunday, 06-Nov-94 08:49:37 GMT">>
+    ),
+    ?assertEqual({{1994, 11, 6}, {8, 49, 37}}, maps:get(expires, Cookie)).
+
+decode_set_cookie_with_http_only(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; HttpOnly">>),
+    ?assertEqual(true, maps:get(http_only, Cookie)).
+
+decode_set_cookie_with_max_age(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Max-Age=3600">>),
+    ?assertEqual(3600, maps:get(max_age, Cookie)).
+
+decode_set_cookie_with_path(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Path=/api">>),
+    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
+    ?assertEqual(<<"/api">>, maps:get(path, Cookie)).
+
+decode_set_cookie_with_same_site(_Config) ->
+    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=Strict">>),
+    ?assertEqual(strict, maps:get(same_site, Cookie1)),
+    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=Lax">>),
+    ?assertEqual(lax, maps:get(same_site, Cookie2)),
+    {ok, Cookie3} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=None">>),
+    ?assertEqual(none, maps:get(same_site, Cookie3)).
+
+decode_set_cookie_with_secure(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; Secure">>),
+    ?assertEqual(true, maps:get(secure, Cookie)).
 
 %%%-----------------------------------------------------------------------------
-%%% SET-COOKIE ENCODING TESTS
+%% SET-COOKIE ENCODING TESTS
 %%%-----------------------------------------------------------------------------
+encode_set_cookie_all_attributes(_Config) ->
+    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
+        name => <<"session">>,
+        value => <<"abc">>,
+        path => <<"/">>,
+        domain => <<".example.com">>,
+        max_age => 3600,
+        secure => true,
+        http_only => true,
+        same_site => strict
+    }),
+    ?assert(binary:match(Result, <<"session=abc">>) =/= nomatch),
+    ?assert(binary:match(Result, <<"; Path=/">>) =/= nomatch),
+    ?assert(binary:match(Result, <<"; Domain=.example.com">>) =/= nomatch),
+    ?assert(binary:match(Result, <<"; Max-Age=3600">>) =/= nomatch),
+    ?assert(binary:match(Result, <<"; Secure">>) =/= nomatch),
+    ?assert(binary:match(Result, <<"; HttpOnly">>) =/= nomatch),
+    ?assert(binary:match(Result, <<"; SameSite=Strict">>) =/= nomatch).
+
+encode_set_cookie_false_flags(_Config) ->
+    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
+        name => <<"session">>,
+        value => <<"abc">>,
+        secure => false,
+        http_only => false
+    }),
+    ?assertEqual(<<"session=abc">>, Result).
 
 encode_set_cookie_simple(_Config) ->
     {ok, Result} = nhttp_cookie:encode_set_cookie(#{name => <<"session">>, value => <<"abc123">>}),
     ?assertEqual(<<"session=abc123">>, Result).
-
-encode_set_cookie_with_path(_Config) ->
-    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
-        name => <<"session">>,
-        value => <<"abc">>,
-        path => <<"/">>
-    }),
-    ?assertEqual(<<"session=abc; Path=/">>, Result).
 
 encode_set_cookie_with_domain(_Config) ->
     {ok, Result} = nhttp_cookie:encode_set_cookie(#{
@@ -350,14 +365,6 @@ encode_set_cookie_with_domain(_Config) ->
         domain => <<".example.com">>
     }),
     ?assertEqual(<<"session=abc; Domain=.example.com">>, Result).
-
-encode_set_cookie_with_max_age(_Config) ->
-    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
-        name => <<"session">>,
-        value => <<"abc">>,
-        max_age => 3600
-    }),
-    ?assertEqual(<<"session=abc; Max-Age=3600">>, Result).
 
 encode_set_cookie_with_expires(_Config) ->
     DateTime = {{2024, 12, 25}, {12, 0, 0}},
@@ -417,14 +424,6 @@ encode_set_cookie_with_expires_all_months(_Config) ->
         Months
     ).
 
-encode_set_cookie_with_secure(_Config) ->
-    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
-        name => <<"session">>,
-        value => <<"abc">>,
-        secure => true
-    }),
-    ?assertEqual(<<"session=abc; Secure">>, Result).
-
 encode_set_cookie_with_http_only(_Config) ->
     {ok, Result} = nhttp_cookie:encode_set_cookie(#{
         name => <<"session">>,
@@ -432,6 +431,22 @@ encode_set_cookie_with_http_only(_Config) ->
         http_only => true
     }),
     ?assertEqual(<<"session=abc; HttpOnly">>, Result).
+
+encode_set_cookie_with_max_age(_Config) ->
+    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
+        name => <<"session">>,
+        value => <<"abc">>,
+        max_age => 3600
+    }),
+    ?assertEqual(<<"session=abc; Max-Age=3600">>, Result).
+
+encode_set_cookie_with_path(_Config) ->
+    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
+        name => <<"session">>,
+        value => <<"abc">>,
+        path => <<"/">>
+    }),
+    ?assertEqual(<<"session=abc; Path=/">>, Result).
 
 encode_set_cookie_with_same_site(_Config) ->
     {ok, Result1} = nhttp_cookie:encode_set_cookie(#{
@@ -453,58 +468,27 @@ encode_set_cookie_with_same_site(_Config) ->
     }),
     ?assertEqual(<<"s=v; SameSite=None">>, Result3).
 
-encode_set_cookie_all_attributes(_Config) ->
+encode_set_cookie_with_secure(_Config) ->
     {ok, Result} = nhttp_cookie:encode_set_cookie(#{
         name => <<"session">>,
         value => <<"abc">>,
-        path => <<"/">>,
-        domain => <<".example.com">>,
-        max_age => 3600,
-        secure => true,
-        http_only => true,
-        same_site => strict
+        secure => true
     }),
-    ?assert(binary:match(Result, <<"session=abc">>) =/= nomatch),
-    ?assert(binary:match(Result, <<"; Path=/">>) =/= nomatch),
-    ?assert(binary:match(Result, <<"; Domain=.example.com">>) =/= nomatch),
-    ?assert(binary:match(Result, <<"; Max-Age=3600">>) =/= nomatch),
-    ?assert(binary:match(Result, <<"; Secure">>) =/= nomatch),
-    ?assert(binary:match(Result, <<"; HttpOnly">>) =/= nomatch),
-    ?assert(binary:match(Result, <<"; SameSite=Strict">>) =/= nomatch).
-
-encode_set_cookie_false_flags(_Config) ->
-    {ok, Result} = nhttp_cookie:encode_set_cookie(#{
-        name => <<"session">>,
-        value => <<"abc">>,
-        secure => false,
-        http_only => false
-    }),
-    ?assertEqual(<<"session=abc">>, Result).
+    ?assertEqual(<<"session=abc; Secure">>, Result).
 
 %%%-----------------------------------------------------------------------------
-%%% ENCODE VALIDATION TESTS (RFC 6265 SECTION 4.1.1)
+%% ENCODE VALIDATION TESTS (RFC 6265 SECTION 4.1.1)
 %%%-----------------------------------------------------------------------------
-
-encode_set_cookie_rejects_crlf_value(_Config) ->
+encode_cookie_rejects_crlf_value(_Config) ->
     ?assertEqual(
         {error, {invalid_cookie_value, control_char}},
-        nhttp_cookie:encode_set_cookie(#{name => <<"s">>, value => <<"v\r\nX: 1">>})
+        nhttp_cookie:encode_cookie([#{name => <<"s">>, value => <<"v\r\nX: 1">>}])
     ).
 
-encode_set_cookie_rejects_semicolon_value(_Config) ->
-    ?assertEqual(
-        {error, {invalid_cookie_value, separator}},
-        nhttp_cookie:encode_set_cookie(#{name => <<"s">>, value => <<"v; HttpOnly">>})
-    ).
-
-encode_set_cookie_rejects_non_token_name(_Config) ->
+encode_cookie_rejects_non_token_name(_Config) ->
     ?assertEqual(
         {error, {invalid_cookie_name, non_token_octet}},
-        nhttp_cookie:encode_set_cookie(#{name => <<"se ssion">>, value => <<"v">>})
-    ),
-    ?assertEqual(
-        {error, {invalid_cookie_name, empty}},
-        nhttp_cookie:encode_set_cookie(#{name => <<>>, value => <<"v">>})
+        nhttp_cookie:encode_cookie([#{name => <<"se ssion">>, value => <<"v">>}])
     ).
 
 encode_set_cookie_accepts_quoted_value(_Config) ->
@@ -514,6 +498,20 @@ encode_set_cookie_accepts_quoted_value(_Config) ->
             name => <<"session">>,
             value => <<"\"abc123\"">>,
             secure => true
+        })
+    ).
+
+encode_set_cookie_rejects_crlf_value(_Config) ->
+    ?assertEqual(
+        {error, {invalid_cookie_value, control_char}},
+        nhttp_cookie:encode_set_cookie(#{name => <<"s">>, value => <<"v\r\nX: 1">>})
+    ).
+
+encode_set_cookie_rejects_invalid_domain(_Config) ->
+    ?assertEqual(
+        {error, {invalid_domain, invalid_label}},
+        nhttp_cookie:encode_set_cookie(#{
+            name => <<"s">>, value => <<"v">>, domain => <<"https://example.com">>
         })
     ).
 
@@ -529,30 +527,25 @@ encode_set_cookie_rejects_invalid_path(_Config) ->
         nhttp_cookie:encode_set_cookie(#{name => <<"s">>, value => <<"v">>, path => <<"app">>})
     ).
 
-encode_set_cookie_rejects_invalid_domain(_Config) ->
-    ?assertEqual(
-        {error, {invalid_domain, invalid_label}},
-        nhttp_cookie:encode_set_cookie(#{
-            name => <<"s">>, value => <<"v">>, domain => <<"https://example.com">>
-        })
-    ).
-
-encode_cookie_rejects_crlf_value(_Config) ->
-    ?assertEqual(
-        {error, {invalid_cookie_value, control_char}},
-        nhttp_cookie:encode_cookie([#{name => <<"s">>, value => <<"v\r\nX: 1">>}])
-    ).
-
-encode_cookie_rejects_non_token_name(_Config) ->
+encode_set_cookie_rejects_non_token_name(_Config) ->
     ?assertEqual(
         {error, {invalid_cookie_name, non_token_octet}},
-        nhttp_cookie:encode_cookie([#{name => <<"se ssion">>, value => <<"v">>}])
+        nhttp_cookie:encode_set_cookie(#{name => <<"se ssion">>, value => <<"v">>})
+    ),
+    ?assertEqual(
+        {error, {invalid_cookie_name, empty}},
+        nhttp_cookie:encode_set_cookie(#{name => <<>>, value => <<"v">>})
+    ).
+
+encode_set_cookie_rejects_semicolon_value(_Config) ->
+    ?assertEqual(
+        {error, {invalid_cookie_value, separator}},
+        nhttp_cookie:encode_set_cookie(#{name => <<"s">>, value => <<"v; HttpOnly">>})
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% ROUNDTRIP TESTS
+%% ROUNDTRIP TESTS
 %%%-----------------------------------------------------------------------------
-
 cookie_roundtrip(_Config) ->
     Original = [
         #{name => <<"session">>, value => <<"abc123">>},
@@ -592,8 +585,26 @@ set_cookie_roundtrip_all_attrs(_Config) ->
     ?assertEqual(maps:get(same_site, Original), maps:get(same_site, Decoded)).
 
 %%%-----------------------------------------------------------------------------
-%%% ADDITIONAL COVERAGE TESTS
+%% ADDITIONAL COVERAGE TESTS
 %%%-----------------------------------------------------------------------------
+decode_set_cookie_4digit_year(_Config) ->
+    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Sun, 15 Jan 2024 12:00:00 GMT">>
+    ),
+    {{Year1, _, _}, _} = maps:get(expires, Cookie1),
+    ?assertEqual(2024, Year1),
+
+    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Sunday, 06-Nov-2024 08:49:37 GMT">>
+    ),
+    {{Year2, _, _}, _} = maps:get(expires, Cookie2),
+    ?assertEqual(2024, Year2),
+
+    {ok, Cookie3} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Monday, 01-Jan-100 00:00:00 GMT">>
+    ),
+    {{Year3, _, _}, _} = maps:get(expires, Cookie3),
+    ?assertEqual(100, Year3).
 
 decode_set_cookie_all_months_rfc1123(_Config) ->
     MonthTests = [
@@ -620,17 +631,28 @@ decode_set_cookie_all_months_rfc1123(_Config) ->
         MonthTests
     ).
 
+decode_set_cookie_flag_unknown(_Config) ->
+    {ok, Cookie} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; UnknownFlag; Secure">>
+    ),
+    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
+    ?assertEqual(true, maps:get(secure, Cookie)),
+    ?assertEqual(undefined, maps:get(unknown_flag, Cookie, undefined)).
+
+decode_set_cookie_invalid_month(_Config) ->
+    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Sun, 15 Xyz 2024 12:00:00 GMT">>
+    ),
+    ?assertEqual(undefined, maps:get(expires, Cookie1, undefined)),
+
+    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(
+        <<"session=abc; Expires=Sun, 15 jan 2024 12:00:00 GMT">>
+    ),
+    ?assertEqual(undefined, maps:get(expires, Cookie2, undefined)).
+
 decode_set_cookie_invalid_samesite(_Config) ->
     {ok, Cookie} = nhttp_cookie:decode_set_cookie(<<"session=abc; SameSite=Invalid">>),
     ?assertEqual(undefined, maps:get(same_site, Cookie, undefined)).
-
-decode_set_cookie_unknown_attribute(_Config) ->
-    {ok, Cookie} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; UnknownAttr=value; Path=/">>
-    ),
-    ?assertEqual(<<"session">>, maps:get(name, Cookie)),
-    ?assertEqual(<<"/">>, maps:get(path, Cookie)),
-    ?assertEqual(undefined, maps:get(unknown_attr, Cookie, undefined)).
 
 decode_set_cookie_invalid_time(_Config) ->
     {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
@@ -648,40 +670,10 @@ decode_set_cookie_invalid_time(_Config) ->
     ),
     ?assertEqual(undefined, maps:get(expires, Cookie3, undefined)).
 
-decode_set_cookie_invalid_month(_Config) ->
-    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Sun, 15 Xyz 2024 12:00:00 GMT">>
-    ),
-    ?assertEqual(undefined, maps:get(expires, Cookie1, undefined)),
-
-    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Sun, 15 jan 2024 12:00:00 GMT">>
-    ),
-    ?assertEqual(undefined, maps:get(expires, Cookie2, undefined)).
-
-decode_set_cookie_4digit_year(_Config) ->
-    {ok, Cookie1} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Sun, 15 Jan 2024 12:00:00 GMT">>
-    ),
-    {{Year1, _, _}, _} = maps:get(expires, Cookie1),
-    ?assertEqual(2024, Year1),
-
-    {ok, Cookie2} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Sunday, 06-Nov-2024 08:49:37 GMT">>
-    ),
-    {{Year2, _, _}, _} = maps:get(expires, Cookie2),
-    ?assertEqual(2024, Year2),
-
-    {ok, Cookie3} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; Expires=Monday, 01-Jan-100 00:00:00 GMT">>
-    ),
-    {{Year3, _, _}, _} = maps:get(expires, Cookie3),
-    ?assertEqual(100, Year3).
-
-decode_set_cookie_flag_unknown(_Config) ->
+decode_set_cookie_unknown_attribute(_Config) ->
     {ok, Cookie} = nhttp_cookie:decode_set_cookie(
-        <<"session=abc; UnknownFlag; Secure">>
+        <<"session=abc; UnknownAttr=value; Path=/">>
     ),
     ?assertEqual(<<"session">>, maps:get(name, Cookie)),
-    ?assertEqual(true, maps:get(secure, Cookie)),
-    ?assertEqual(undefined, maps:get(unknown_flag, Cookie, undefined)).
+    ?assertEqual(<<"/">>, maps:get(path, Cookie)),
+    ?assertEqual(undefined, maps:get(unknown_attr, Cookie, undefined)).

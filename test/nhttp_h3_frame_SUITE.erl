@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, encoding},
@@ -23,6 +22,15 @@ all() ->
         {group, error_handling},
         {group, frame_header}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -96,42 +104,57 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% ENCODING TESTS
+%% ENCODING TESTS
 %%%-----------------------------------------------------------------------------
+encode_cancel_push(_Config) ->
+    {ok, IoData} = nhttp_h3_frame:cancel_push(5),
+    Bin = iolist_to_binary(IoData),
+    ?assertEqual(<<3, 1, 5>>, Bin).
 
 encode_data(_Config) ->
     {ok, IoData} = nhttp_h3_frame:data(<<"hello">>),
     Bin = iolist_to_binary(IoData),
     ?assertEqual(<<0, 5, "hello">>, Bin).
 
+encode_goaway(_Config) ->
+    {ok, IoData} = nhttp_h3_frame:goaway(100),
+    Bin = iolist_to_binary(IoData),
+    {ok, 7, Rest0} = nquic_varint:decode(Bin),
+    {ok, Len, Rest1} = nquic_varint:decode(Rest0),
+    ?assertEqual(Len, byte_size(Rest1)),
+    {ok, 100, <<>>} = nquic_varint:decode(Rest1).
+
 encode_headers(_Config) ->
     {ok, IoData} = nhttp_h3_frame:headers(<<1, 2, 3>>),
     Bin = iolist_to_binary(IoData),
     ?assertEqual(<<1, 3, 1, 2, 3>>, Bin).
 
-encode_cancel_push(_Config) ->
-    {ok, IoData} = nhttp_h3_frame:cancel_push(5),
+encode_max_push_id(_Config) ->
+    {ok, IoData} = nhttp_h3_frame:max_push_id(15),
     Bin = iolist_to_binary(IoData),
-    ?assertEqual(<<3, 1, 5>>, Bin).
+    {ok, 16#0D, Rest0} = nquic_varint:decode(Bin),
+    {ok, Len, Rest1} = nquic_varint:decode(Rest0),
+    ?assertEqual(Len, byte_size(Rest1)),
+    {ok, 15, <<>>} = nquic_varint:decode(Rest1).
+
+encode_push_promise(_Config) ->
+    {ok, IoData} = nhttp_h3_frame:push_promise(7, <<10, 20>>),
+    Bin = iolist_to_binary(IoData),
+    {ok, 5, Rest0} = nquic_varint:decode(Bin),
+    {ok, Len, Rest1} = nquic_varint:decode(Rest0),
+    ?assertEqual(Len, byte_size(Rest1)),
+    {ok, 7, FieldSection} = nquic_varint:decode(Rest1),
+    ?assertEqual(<<10, 20>>, FieldSection).
 
 encode_settings_empty(_Config) ->
     {ok, IoData} = nhttp_h3_frame:settings(#{}),
@@ -147,43 +170,32 @@ encode_settings_with_values(_Config) ->
     {ok, 1, Rest2} = nquic_varint:decode(Rest1),
     {ok, 4096, <<>>} = nquic_varint:decode(Rest2).
 
-encode_push_promise(_Config) ->
-    {ok, IoData} = nhttp_h3_frame:push_promise(7, <<10, 20>>),
-    Bin = iolist_to_binary(IoData),
-    {ok, 5, Rest0} = nquic_varint:decode(Bin),
-    {ok, Len, Rest1} = nquic_varint:decode(Rest0),
-    ?assertEqual(Len, byte_size(Rest1)),
-    {ok, 7, FieldSection} = nquic_varint:decode(Rest1),
-    ?assertEqual(<<10, 20>>, FieldSection).
-
-encode_goaway(_Config) ->
-    {ok, IoData} = nhttp_h3_frame:goaway(100),
-    Bin = iolist_to_binary(IoData),
-    {ok, 7, Rest0} = nquic_varint:decode(Bin),
-    {ok, Len, Rest1} = nquic_varint:decode(Rest0),
-    ?assertEqual(Len, byte_size(Rest1)),
-    {ok, 100, <<>>} = nquic_varint:decode(Rest1).
-
-encode_max_push_id(_Config) ->
-    {ok, IoData} = nhttp_h3_frame:max_push_id(15),
-    Bin = iolist_to_binary(IoData),
-    {ok, 16#0D, Rest0} = nquic_varint:decode(Bin),
-    {ok, Len, Rest1} = nquic_varint:decode(Rest0),
-    ?assertEqual(Len, byte_size(Rest1)),
-    {ok, 15, <<>>} = nquic_varint:decode(Rest1).
-
 %%%-----------------------------------------------------------------------------
-%%% DECODING TESTS
+%% DECODING TESTS
 %%%-----------------------------------------------------------------------------
+decode_cancel_push(_Config) ->
+    ?assertEqual({ok, {cancel_push, 5}, <<>>}, nhttp_h3_frame:decode(<<3, 1, 5>>)).
 
 decode_data(_Config) ->
     ?assertEqual({ok, {data, <<"hello">>}, <<>>}, nhttp_h3_frame:decode(<<0, 5, "hello">>)).
 
+decode_goaway(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:goaway(42),
+    Bin = iolist_to_binary(Encoded),
+    ?assertEqual({ok, {goaway, 42}, <<>>}, nhttp_h3_frame:decode(Bin)).
+
 decode_headers(_Config) ->
     ?assertEqual({ok, {headers, <<1, 2, 3>>}, <<>>}, nhttp_h3_frame:decode(<<1, 3, 1, 2, 3>>)).
 
-decode_cancel_push(_Config) ->
-    ?assertEqual({ok, {cancel_push, 5}, <<>>}, nhttp_h3_frame:decode(<<3, 1, 5>>)).
+decode_max_push_id(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:max_push_id(99),
+    Bin = iolist_to_binary(Encoded),
+    ?assertEqual({ok, {max_push_id, 99}, <<>>}, nhttp_h3_frame:decode(Bin)).
+
+decode_push_promise(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:push_promise(3, <<"field_section">>),
+    Bin = iolist_to_binary(Encoded),
+    {ok, {push_promise, 3, <<"field_section">>}, _} = nhttp_h3_frame:decode(Bin).
 
 decode_settings_empty(_Config) ->
     ?assertEqual({ok, {settings, #{}}, <<>>}, nhttp_h3_frame:decode(<<4, 0>>)).
@@ -194,24 +206,13 @@ decode_settings_with_values(_Config) ->
     {ok, {settings, Settings}, _} = nhttp_h3_frame:decode(Bin),
     ?assertEqual(4096, maps:get(qpack_max_table_capacity, Settings)).
 
-decode_push_promise(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:push_promise(3, <<"field_section">>),
-    Bin = iolist_to_binary(Encoded),
-    {ok, {push_promise, 3, <<"field_section">>}, _} = nhttp_h3_frame:decode(Bin).
-
-decode_goaway(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:goaway(42),
-    Bin = iolist_to_binary(Encoded),
-    ?assertEqual({ok, {goaway, 42}, <<>>}, nhttp_h3_frame:decode(Bin)).
-
-decode_max_push_id(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:max_push_id(99),
-    Bin = iolist_to_binary(Encoded),
-    ?assertEqual({ok, {max_push_id, 99}, <<>>}, nhttp_h3_frame:decode(Bin)).
-
 %%%-----------------------------------------------------------------------------
-%%% ROUNDTRIP TESTS
+%% ROUNDTRIP TESTS
 %%%-----------------------------------------------------------------------------
+roundtrip_cancel_push(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:cancel_push(42),
+    Bin = iolist_to_binary(Encoded),
+    ?assertEqual({ok, {cancel_push, 42}, <<>>}, nhttp_h3_frame:decode(Bin)).
 
 roundtrip_data(_Config) ->
     Payload = <<"The quick brown fox">>,
@@ -224,16 +225,36 @@ roundtrip_data_empty(_Config) ->
     Bin = iolist_to_binary(Encoded),
     ?assertEqual({ok, {data, <<>>}, <<>>}, nhttp_h3_frame:decode(Bin)).
 
+roundtrip_goaway(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:goaway(0),
+    Bin = iolist_to_binary(Encoded),
+    ?assertEqual({ok, {goaway, 0}, <<>>}, nhttp_h3_frame:decode(Bin)).
+
+roundtrip_goaway_large_id(_Config) ->
+    Id = 16#FFFFFFFF,
+    {ok, Encoded} = nhttp_h3_frame:goaway(Id),
+    Bin = iolist_to_binary(Encoded),
+    ?assertEqual({ok, {goaway, Id}, <<>>}, nhttp_h3_frame:decode(Bin)).
+
 roundtrip_headers(_Config) ->
     FieldSection = crypto:strong_rand_bytes(100),
     {ok, Encoded} = nhttp_h3_frame:headers(FieldSection),
     Bin = iolist_to_binary(Encoded),
     ?assertEqual({ok, {headers, FieldSection}, <<>>}, nhttp_h3_frame:decode(Bin)).
 
-roundtrip_cancel_push(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:cancel_push(42),
+roundtrip_max_push_id(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:max_push_id(1000),
     Bin = iolist_to_binary(Encoded),
-    ?assertEqual({ok, {cancel_push, 42}, <<>>}, nhttp_h3_frame:decode(Bin)).
+    ?assertEqual({ok, {max_push_id, 1000}, <<>>}, nhttp_h3_frame:decode(Bin)).
+
+roundtrip_push_promise(_Config) ->
+    FieldSection = <<"encoded_headers">>,
+    {ok, Encoded} = nhttp_h3_frame:push_promise(7, FieldSection),
+    Bin = iolist_to_binary(Encoded),
+    ?assertEqual(
+        {ok, {push_promise, 7, FieldSection}, <<>>},
+        nhttp_h3_frame:decode(Bin)
+    ).
 
 roundtrip_settings(_Config) ->
     Settings = #{
@@ -247,49 +268,21 @@ roundtrip_settings(_Config) ->
     {ok, {settings, Decoded}, _} = nhttp_h3_frame:decode(Bin),
     ?assertEqual(Settings, Decoded).
 
-roundtrip_push_promise(_Config) ->
-    FieldSection = <<"encoded_headers">>,
-    {ok, Encoded} = nhttp_h3_frame:push_promise(7, FieldSection),
-    Bin = iolist_to_binary(Encoded),
-    ?assertEqual(
-        {ok, {push_promise, 7, FieldSection}, <<>>},
-        nhttp_h3_frame:decode(Bin)
-    ).
-
-roundtrip_goaway(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:goaway(0),
-    Bin = iolist_to_binary(Encoded),
-    ?assertEqual({ok, {goaway, 0}, <<>>}, nhttp_h3_frame:decode(Bin)).
-
-roundtrip_goaway_large_id(_Config) ->
-    Id = 16#FFFFFFFF,
-    {ok, Encoded} = nhttp_h3_frame:goaway(Id),
-    Bin = iolist_to_binary(Encoded),
-    ?assertEqual({ok, {goaway, Id}, <<>>}, nhttp_h3_frame:decode(Bin)).
-
-roundtrip_max_push_id(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:max_push_id(1000),
-    Bin = iolist_to_binary(Encoded),
-    ?assertEqual({ok, {max_push_id, 1000}, <<>>}, nhttp_h3_frame:decode(Bin)).
-
 %%%-----------------------------------------------------------------------------
-%%% SETTINGS TESTS
+%% SETTINGS TESTS
 %%%-----------------------------------------------------------------------------
-
-settings_qpack_max_table_capacity(_Config) ->
-    roundtrip_setting(#{qpack_max_table_capacity => 0}),
-    roundtrip_setting(#{qpack_max_table_capacity => 4096}).
-
-settings_qpack_blocked_streams(_Config) ->
-    roundtrip_setting(#{qpack_blocked_streams => 0}),
-    roundtrip_setting(#{qpack_blocked_streams => 100}).
-
-settings_max_field_section_size(_Config) ->
-    roundtrip_setting(#{max_field_section_size => 8192}).
-
 settings_enable_connect_protocol(_Config) ->
     roundtrip_setting(#{enable_connect_protocol => true}),
     roundtrip_setting(#{enable_connect_protocol => false}).
+
+settings_infinity_omitted(_Config) ->
+    {ok, Encoded} = nhttp_h3_frame:settings(#{max_field_section_size => infinity}),
+    Bin = iolist_to_binary(Encoded),
+    {ok, {settings, Settings}, _} = nhttp_h3_frame:decode(Bin),
+    ?assertEqual(false, maps:is_key(max_field_section_size, Settings)).
+
+settings_max_field_section_size(_Config) ->
+    roundtrip_setting(#{max_field_section_size => 8192}).
 
 settings_multiple(_Config) ->
     Settings = #{
@@ -300,6 +293,14 @@ settings_multiple(_Config) ->
     },
     roundtrip_setting(Settings).
 
+settings_qpack_blocked_streams(_Config) ->
+    roundtrip_setting(#{qpack_blocked_streams => 0}),
+    roundtrip_setting(#{qpack_blocked_streams => 100}).
+
+settings_qpack_max_table_capacity(_Config) ->
+    roundtrip_setting(#{qpack_max_table_capacity => 0}),
+    roundtrip_setting(#{qpack_max_table_capacity => 4096}).
+
 settings_unknown_ignored(_Config) ->
     TypeBin = nquic_varint:encode(4),
     UnknownId = nquic_varint:encode(16#FF),
@@ -309,44 +310,36 @@ settings_unknown_ignored(_Config) ->
     Bin = iolist_to_binary([TypeBin, LenBin, Payload]),
     ?assertMatch({ok, {settings, #{}}, _}, nhttp_h3_frame:decode(Bin)).
 
-settings_infinity_omitted(_Config) ->
-    {ok, Encoded} = nhttp_h3_frame:settings(#{max_field_section_size => infinity}),
-    Bin = iolist_to_binary(Encoded),
-    {ok, {settings, Settings}, _} = nhttp_h3_frame:decode(Bin),
-    ?assertEqual(false, maps:is_key(max_field_section_size, Settings)).
-
 %%%-----------------------------------------------------------------------------
-%%% FORBIDDEN FRAME TESTS (RFC 9114 Section 7.2.8)
+%% FORBIDDEN FRAME TESTS (RFC 9114 SECTION 7.2.8)
 %%%-----------------------------------------------------------------------------
-
-forbidden_priority_frame(_Config) ->
-    Bin = make_raw_frame(16#02, <<>>),
+forbidden_continuation_frame(_Config) ->
+    Bin = make_raw_frame(16#09, <<"headers">>),
     ?assertEqual({error, h3_frame_unexpected}, nhttp_h3_frame:decode(Bin)).
 
 forbidden_ping_frame(_Config) ->
     Bin = make_raw_frame(16#06, <<0, 0, 0, 0, 0, 0, 0, 0>>),
     ?assertEqual({error, h3_frame_unexpected}, nhttp_h3_frame:decode(Bin)).
 
+forbidden_priority_frame(_Config) ->
+    Bin = make_raw_frame(16#02, <<>>),
+    ?assertEqual({error, h3_frame_unexpected}, nhttp_h3_frame:decode(Bin)).
+
 forbidden_window_update_frame(_Config) ->
     Bin = make_raw_frame(16#08, <<0, 0, 0, 1>>),
     ?assertEqual({error, h3_frame_unexpected}, nhttp_h3_frame:decode(Bin)).
 
-forbidden_continuation_frame(_Config) ->
-    Bin = make_raw_frame(16#09, <<"headers">>),
-    ?assertEqual({error, h3_frame_unexpected}, nhttp_h3_frame:decode(Bin)).
-
 %%%-----------------------------------------------------------------------------
-%%% UNKNOWN FRAME TESTS (RFC 9114 Section 9)
+%% UNKNOWN FRAME TESTS (RFC 9114 SECTION 9)
 %%%-----------------------------------------------------------------------------
-
-unknown_frame_ignored(_Config) ->
-    Bin = make_raw_frame(16#FF, <<"some payload">>),
-    {ok, {unknown, 16#FF, <<"some payload">>}, _} = nhttp_h3_frame:decode(Bin).
-
 grease_frame_ignored(_Config) ->
     GreaseType = 16#1F * 3 + 16#21,
     Bin = make_raw_frame(GreaseType, <<"grease">>),
     {ok, {unknown, GreaseType, <<"grease">>}, _} = nhttp_h3_frame:decode(Bin).
+
+unknown_frame_ignored(_Config) ->
+    Bin = make_raw_frame(16#FF, <<"some payload">>),
+    {ok, {unknown, 16#FF, <<"some payload">>}, _} = nhttp_h3_frame:decode(Bin).
 
 unknown_frame_preserves_type_and_payload(_Config) ->
     Payload = crypto:strong_rand_bytes(50),
@@ -355,18 +348,8 @@ unknown_frame_preserves_type_and_payload(_Config) ->
     {ok, {unknown, Type, Payload}, _} = nhttp_h3_frame:decode(Bin).
 
 %%%-----------------------------------------------------------------------------
-%%% ERROR HANDLING TESTS
+%% ERROR HANDLING TESTS
 %%%-----------------------------------------------------------------------------
-
-decode_incomplete_type(_Config) ->
-    ?assertEqual({more, 1}, nhttp_h3_frame:decode(<<>>)).
-
-decode_incomplete_length(_Config) ->
-    ?assertEqual({more, 1}, nhttp_h3_frame:decode(<<0>>)).
-
-decode_incomplete_payload(_Config) ->
-    ?assertEqual({more, 1}, nhttp_h3_frame:decode(<<0, 5, "hi">>)).
-
 decode_forbidden_h2_settings(_Config) ->
     lists:foreach(
         fun(ForbiddenId) ->
@@ -380,6 +363,15 @@ decode_forbidden_h2_settings(_Config) ->
         end,
         [16#02, 16#03, 16#04, 16#05]
     ).
+
+decode_incomplete_length(_Config) ->
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode(<<0>>)).
+
+decode_incomplete_payload(_Config) ->
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode(<<0, 5, "hi">>)).
+
+decode_incomplete_type(_Config) ->
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode(<<>>)).
 
 decode_invalid_cancel_push_trailing(_Config) ->
     TypeBin = nquic_varint:encode(3),
@@ -406,21 +398,11 @@ decode_invalid_max_push_id_trailing(_Config) ->
     ?assertEqual({error, h3_frame_error}, nhttp_h3_frame:decode(Bin)).
 
 %%%-----------------------------------------------------------------------------
-%%% FRAME HEADER TESTS
+%% FRAME HEADER TESTS
 %%%-----------------------------------------------------------------------------
-
 decode_header_data(_Config) ->
     Bin = <<(make_raw_header(16#00, 4194304))/binary, "xy">>,
     ?assertEqual({ok, {data, 4194304}, <<"xy">>}, nhttp_h3_frame:decode_header(Bin)).
-
-decode_header_unknown_large(_Config) ->
-    Bin = make_raw_header(16#21, 1 bsl 40),
-    ?assertEqual({ok, {{unknown, 16#21}, 1 bsl 40}, <<>>}, nhttp_h3_frame:decode_header(Bin)).
-
-decode_header_incomplete(_Config) ->
-    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<>>)),
-    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<16#00>>)),
-    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<16#00, 16#C0, 0, 0>>)).
 
 decode_header_forbidden_h2_type(_Config) ->
     lists:foreach(
@@ -432,6 +414,15 @@ decode_header_forbidden_h2_type(_Config) ->
         end,
         [16#02, 16#06, 16#08, 16#09]
     ).
+
+decode_header_incomplete(_Config) ->
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<>>)),
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<16#00>>)),
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<16#00, 16#C0, 0, 0>>)).
+
+decode_header_unknown_large(_Config) ->
+    Bin = make_raw_header(16#21, 1 bsl 40),
+    ?assertEqual({ok, {{unknown, 16#21}, 1 bsl 40}, <<>>}, nhttp_h3_frame:decode_header(Bin)).
 
 decode_payload_agrees_with_decode(_Config) ->
     {ok, Settings} = nhttp_h3_frame:settings(#{qpack_max_table_capacity => 4096}),
@@ -466,16 +457,15 @@ decode_payload_goaway_trailing(_Config) ->
     ?assertEqual({error, h3_frame_error}, nhttp_h3_frame:decode_payload(goaway, <<10, 16#FF>>)).
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
-make_raw_header(Type, Length) ->
-    <<(nquic_varint:encode(Type))/binary, (nquic_varint:encode(Length))/binary>>.
-
 make_raw_frame(Type, Payload) ->
     TypeBin = nquic_varint:encode(Type),
     LenBin = nquic_varint:encode(byte_size(Payload)),
     iolist_to_binary([TypeBin, LenBin, Payload]).
+
+make_raw_header(Type, Length) ->
+    <<(nquic_varint:encode(Type))/binary, (nquic_varint:encode(Length))/binary>>.
 
 roundtrip_setting(Settings) ->
     {ok, Encoded} = nhttp_h3_frame:settings(Settings),

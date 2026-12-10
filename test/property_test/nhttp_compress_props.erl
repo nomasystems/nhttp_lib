@@ -16,19 +16,14 @@ These properties are run via `nhttp_props_SUITE`.
 
 -include_lib("triq/include/triq.hrl").
 
--spec prop_compress_roundtrip_gzip() -> triq:property().
-prop_compress_roundtrip_gzip() ->
-    ?FORALL(
-        {Data, Level},
-        {binary(), int(1, 9)},
-        begin
-            {ok, Compressed} = nhttp_compress:compress(Data, gzip, Level),
-            case nhttp_compress:decompress(Compressed, gzip) of
-                {ok, Decompressed} -> Decompressed =:= Data;
-                _ -> false
-            end
-        end
-    ).
+-spec decompress_input(binary(), nhttp_compress:encoding(), boolean()) -> binary().
+decompress_input(Data, _Encoding, false) ->
+    Data;
+decompress_input(Data, identity, true) ->
+    Data;
+decompress_input(Data, Encoding, true) ->
+    {ok, Compressed} = nhttp_compress:compress(Data, Encoding, 6),
+    Compressed.
 
 -spec prop_compress_roundtrip_deflate() -> triq:property().
 prop_compress_roundtrip_deflate() ->
@@ -38,6 +33,20 @@ prop_compress_roundtrip_deflate() ->
         begin
             {ok, Compressed} = nhttp_compress:compress(Data, deflate, Level),
             case nhttp_compress:decompress(Compressed, deflate) of
+                {ok, Decompressed} -> Decompressed =:= Data;
+                _ -> false
+            end
+        end
+    ).
+
+-spec prop_compress_roundtrip_gzip() -> triq:property().
+prop_compress_roundtrip_gzip() ->
+    ?FORALL(
+        {Data, Level},
+        {binary(), int(1, 9)},
+        begin
+            {ok, Compressed} = nhttp_compress:compress(Data, gzip, Level),
+            case nhttp_compress:decompress(Compressed, gzip) of
                 {ok, Decompressed} -> Decompressed =:= Data;
                 _ -> false
             end
@@ -60,17 +69,42 @@ prop_decompress_max_output_gzip() ->
         end
     ).
 
--spec prop_decompress_within_max_output_gzip() -> triq:property().
-prop_decompress_within_max_output_gzip() ->
+-spec prop_decompress_random_binary_no_crash() -> triq:property().
+prop_decompress_random_binary_no_crash() ->
     ?FORALL(
-        Data,
-        binary(),
+        {Bin, Encoding},
+        {binary(), oneof([gzip, deflate])},
         begin
-            {ok, Compressed} = nhttp_compress:compress(Data, gzip, 6),
-            Max = max(1, byte_size(Data)),
-            case nhttp_compress:decompress(Compressed, gzip, Max) of
-                {ok, Out} -> Out =:= Data;
-                _ -> false
+            case nhttp_compress:decompress(Bin, Encoding) of
+                {ok, _} -> true;
+                {error, _} -> true
+            end
+        end
+    ).
+
+-spec prop_decompress_rejects_trailing_bytes() -> triq:property().
+prop_decompress_rejects_trailing_bytes() ->
+    ?FORALL(
+        {Data, Encoding, Extra},
+        {binary(), oneof([gzip, deflate]), non_empty(binary())},
+        begin
+            {ok, Stream} = nhttp_compress:compress(Data, Encoding, 6),
+            Input = <<Stream/binary, Extra/binary>>,
+            nhttp_compress:decompress(Input, Encoding, infinity) =:=
+                {error, trailing_data}
+        end
+    ).
+
+-spec prop_decompress_respects_max() -> triq:property().
+prop_decompress_respects_max() ->
+    ?FORALL(
+        {Data, Encoding, Max, Compressed},
+        {binary(), oneof([gzip, deflate, identity]), int(1, 4096), bool()},
+        begin
+            Input = decompress_input(Data, Encoding, Compressed),
+            case nhttp_compress:decompress(Input, Encoding, Max) of
+                {ok, Out} -> byte_size(Out) =< Max;
+                {error, _} -> true
             end
         end
     ).
@@ -92,51 +126,17 @@ prop_decompress_truncated_no_crash() ->
         end
     ).
 
--spec prop_decompress_random_binary_no_crash() -> triq:property().
-prop_decompress_random_binary_no_crash() ->
+-spec prop_decompress_within_max_output_gzip() -> triq:property().
+prop_decompress_within_max_output_gzip() ->
     ?FORALL(
-        {Bin, Encoding},
-        {binary(), oneof([gzip, deflate])},
+        Data,
+        binary(),
         begin
-            case nhttp_compress:decompress(Bin, Encoding) of
-                {ok, _} -> true;
-                {error, _} -> true
+            {ok, Compressed} = nhttp_compress:compress(Data, gzip, 6),
+            Max = max(1, byte_size(Data)),
+            case nhttp_compress:decompress(Compressed, gzip, Max) of
+                {ok, Out} -> Out =:= Data;
+                _ -> false
             end
         end
     ).
-
--spec prop_decompress_respects_max() -> triq:property().
-prop_decompress_respects_max() ->
-    ?FORALL(
-        {Data, Encoding, Max, Compressed},
-        {binary(), oneof([gzip, deflate, identity]), int(1, 4096), bool()},
-        begin
-            Input = decompress_input(Data, Encoding, Compressed),
-            case nhttp_compress:decompress(Input, Encoding, Max) of
-                {ok, Out} -> byte_size(Out) =< Max;
-                {error, _} -> true
-            end
-        end
-    ).
-
--spec prop_decompress_rejects_trailing_bytes() -> triq:property().
-prop_decompress_rejects_trailing_bytes() ->
-    ?FORALL(
-        {Data, Encoding, Extra},
-        {binary(), oneof([gzip, deflate]), non_empty(binary())},
-        begin
-            {ok, Stream} = nhttp_compress:compress(Data, Encoding, 6),
-            Input = <<Stream/binary, Extra/binary>>,
-            nhttp_compress:decompress(Input, Encoding, infinity) =:=
-                {error, trailing_data}
-        end
-    ).
-
--spec decompress_input(binary(), nhttp_compress:encoding(), boolean()) -> binary().
-decompress_input(Data, _Encoding, false) ->
-    Data;
-decompress_input(Data, identity, true) ->
-    Data;
-decompress_input(Data, Encoding, true) ->
-    {ok, Compressed} = nhttp_compress:compress(Data, Encoding, 6),
-    Compressed.

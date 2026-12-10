@@ -12,12 +12,25 @@ status generator is shared by the HTTP/2 and HPACK suites.
 -include_lib("triq/include/triq.hrl").
 
 -export([
-    request_matches/2,
-    split_request_pseudos/1,
     method_atom/1,
+    request_matches/2,
     scheme_atom/1,
+    split_request_pseudos/1,
     status_gen/0
 ]).
+
+-spec method_atom(binary()) -> atom() | binary().
+method_atom(<<"GET">>) -> get;
+method_atom(<<"HEAD">>) -> head;
+method_atom(<<"POST">>) -> post;
+method_atom(<<"PUT">>) -> put;
+method_atom(<<"DELETE">>) -> delete;
+method_atom(<<"CONNECT">>) -> connect;
+method_atom(<<"OPTIONS">>) -> options;
+method_atom(<<"TRACE">>) -> trace;
+method_atom(<<"PATCH">>) -> patch;
+method_atom(<<"QUERY">>) -> query;
+method_atom(B) -> B.
 
 -spec request_matches([{binary(), binary()}], nhttp_lib:request()) -> boolean().
 request_matches(Headers, Request) ->
@@ -27,6 +40,11 @@ request_matches(Headers, Request) ->
         maps:get(scheme, Request) =:= scheme_atom(Scheme) andalso
         maps:get(authority, Request) =:= Authority andalso
         maps:get(headers, Request) =:= Filtered.
+
+-spec scheme_atom(binary()) -> atom() | binary().
+scheme_atom(<<"http">>) -> http;
+scheme_atom(<<"https">>) -> https;
+scheme_atom(B) -> B.
 
 -spec split_request_pseudos([{binary(), binary()}]) ->
     {binary(), binary(), binary(), binary(), [{binary(), binary()}]}.
@@ -45,24 +63,6 @@ split_request_pseudos([{<<":authority">>, V} | T], M, P, S, _, Acc) ->
     split_request_pseudos(T, M, P, S, V, Acc);
 split_request_pseudos([H | T], M, P, S, A, Acc) ->
     split_request_pseudos(T, M, P, S, A, [H | Acc]).
-
--spec method_atom(binary()) -> atom() | binary().
-method_atom(<<"GET">>) -> get;
-method_atom(<<"HEAD">>) -> head;
-method_atom(<<"POST">>) -> post;
-method_atom(<<"PUT">>) -> put;
-method_atom(<<"DELETE">>) -> delete;
-method_atom(<<"CONNECT">>) -> connect;
-method_atom(<<"OPTIONS">>) -> options;
-method_atom(<<"TRACE">>) -> trace;
-method_atom(<<"PATCH">>) -> patch;
-method_atom(<<"QUERY">>) -> query;
-method_atom(B) -> B.
-
--spec scheme_atom(binary()) -> atom() | binary().
-scheme_atom(<<"http">>) -> http;
-scheme_atom(<<"https">>) -> https;
-scheme_atom(B) -> B.
 
 -spec status_gen() -> triq_dom:domain().
 status_gen() ->

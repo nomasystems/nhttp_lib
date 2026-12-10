@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, basic},
@@ -20,6 +19,15 @@ all() ->
         {group, reverse_lookup},
         {group, absolute_indexing}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -52,34 +60,18 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% BASIC TESTS
+%% BASIC TESTS
 %%%-----------------------------------------------------------------------------
-
-new_table(_Config) ->
-    {ok, T} = nhttp_qpack_dynamic_table:new(4096),
-    ?assertEqual(0, nhttp_qpack_dynamic_table:current_size(T)),
-    ?assertEqual(0, nhttp_qpack_dynamic_table:insert_count(T)),
-    ?assertEqual(0, nhttp_qpack_dynamic_table:capacity(T)).
-
 basic_insert_and_lookup(_Config) ->
     {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
     {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
@@ -118,9 +110,21 @@ multiple_inserts(_Config) ->
         nhttp_qpack_dynamic_table:lookup(2, T4)
     ).
 
+new_table(_Config) ->
+    {ok, T} = nhttp_qpack_dynamic_table:new(4096),
+    ?assertEqual(0, nhttp_qpack_dynamic_table:current_size(T)),
+    ?assertEqual(0, nhttp_qpack_dynamic_table:insert_count(T)),
+    ?assertEqual(0, nhttp_qpack_dynamic_table:capacity(T)).
+
 %%%-----------------------------------------------------------------------------
-%%% EVICTION TESTS
+%% EVICTION TESTS
 %%%-----------------------------------------------------------------------------
+evict_empty(_Config) ->
+    {ok, T} = nhttp_qpack_dynamic_table:new(4096),
+    ?assertEqual(
+        {error, empty},
+        nhttp_qpack_dynamic_table:evict(T)
+    ).
 
 eviction_on_insert(_Config) ->
     {ok, T0} = nhttp_qpack_dynamic_table:new(100),
@@ -176,29 +180,9 @@ insert_too_large(_Config) ->
         )
     ).
 
-evict_empty(_Config) ->
-    {ok, T} = nhttp_qpack_dynamic_table:new(4096),
-    ?assertEqual(
-        {error, empty},
-        nhttp_qpack_dynamic_table:evict(T)
-    ).
-
 %%%-----------------------------------------------------------------------------
-%%% CAPACITY TESTS
+%% CAPACITY TESTS
 %%%-----------------------------------------------------------------------------
-
-set_capacity(_Config) ->
-    {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
-    {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(1024, T0),
-    ?assertEqual(
-        1024,
-        nhttp_qpack_dynamic_table:capacity(T1)
-    ),
-    ?assertEqual(
-        {error, exceeds_max},
-        nhttp_qpack_dynamic_table:set_capacity(8192, T0)
-    ).
-
 capacity_enforcement(_Config) ->
     {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
     {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
@@ -210,6 +194,18 @@ capacity_enforcement(_Config) ->
     ?assertEqual(
         0,
         nhttp_qpack_dynamic_table:current_size(T3)
+    ).
+
+set_capacity(_Config) ->
+    {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
+    {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(1024, T0),
+    ?assertEqual(
+        1024,
+        nhttp_qpack_dynamic_table:capacity(T1)
+    ),
+    ?assertEqual(
+        {error, exceeds_max},
+        nhttp_qpack_dynamic_table:set_capacity(8192, T0)
     ).
 
 set_capacity_zero(_Config) ->
@@ -233,8 +229,19 @@ set_capacity_zero(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% REVERSE LOOKUP TESTS
+%% REVERSE LOOKUP TESTS
 %%%-----------------------------------------------------------------------------
+find_after_eviction(_Config) ->
+    {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
+    {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
+    {ok, T2} = nhttp_qpack_dynamic_table:insert(
+        <<"x">>, <<"1">>, T1
+    ),
+    {ok, T3} = nhttp_qpack_dynamic_table:evict(T2),
+    ?assertEqual(
+        error,
+        nhttp_qpack_dynamic_table:find(<<"x">>, <<"1">>, T3)
+    ).
 
 find_exact_match(_Config) ->
     {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
@@ -266,18 +273,6 @@ find_no_match(_Config) ->
         nhttp_qpack_dynamic_table:find(<<"x">>, <<"1">>, T1)
     ).
 
-find_after_eviction(_Config) ->
-    {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
-    {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
-    {ok, T2} = nhttp_qpack_dynamic_table:insert(
-        <<"x">>, <<"1">>, T1
-    ),
-    {ok, T3} = nhttp_qpack_dynamic_table:evict(T2),
-    ?assertEqual(
-        error,
-        nhttp_qpack_dynamic_table:find(<<"x">>, <<"1">>, T3)
-    ).
-
 find_updated_after_insert(_Config) ->
     {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
     {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
@@ -301,25 +296,8 @@ find_updated_after_insert(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% ABSOLUTE INDEXING TESTS
+%% ABSOLUTE INDEXING TESTS
 %%%-----------------------------------------------------------------------------
-
-drop_count_increases(_Config) ->
-    {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
-    {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
-    {ok, T2} = nhttp_qpack_dynamic_table:insert(
-        <<"a">>, <<"1">>, T1
-    ),
-    ?assertEqual(
-        0,
-        nhttp_qpack_dynamic_table:drop_count(T2)
-    ),
-    {ok, T3} = nhttp_qpack_dynamic_table:evict(T2),
-    ?assertEqual(
-        1,
-        nhttp_qpack_dynamic_table:drop_count(T3)
-    ).
-
 absolute_index_after_evictions(_Config) ->
     {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
     {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
@@ -349,4 +327,20 @@ absolute_index_after_evictions(_Config) ->
     ?assertEqual(
         {error, bad_index},
         nhttp_qpack_dynamic_table:lookup(1, T6)
+    ).
+
+drop_count_increases(_Config) ->
+    {ok, T0} = nhttp_qpack_dynamic_table:new(4096),
+    {ok, T1} = nhttp_qpack_dynamic_table:set_capacity(4096, T0),
+    {ok, T2} = nhttp_qpack_dynamic_table:insert(
+        <<"a">>, <<"1">>, T1
+    ),
+    ?assertEqual(
+        0,
+        nhttp_qpack_dynamic_table:drop_count(T2)
+    ),
+    {ok, T3} = nhttp_qpack_dynamic_table:evict(T2),
+    ?assertEqual(
+        1,
+        nhttp_qpack_dynamic_table:drop_count(T3)
     ).

@@ -18,8 +18,8 @@ Three sources feed the harness, in the order of their yield:
 """.
 
 -export([
-    new/1,
     mutate/3,
+    new/1,
     random_bytes/2,
     structured/2
 ]).
@@ -41,7 +41,7 @@ Three sources feed the harness, in the order of their yield:
     | extreme_int.
 
 %%%-----------------------------------------------------------------------------
-%%% STATE
+%% STATE
 %%%-----------------------------------------------------------------------------
 -doc "Build a generator state from an integer seed.".
 -spec new(integer()) -> state().
@@ -49,36 +49,8 @@ new(Seed) ->
     rand:seed_s(exsss, {Seed, Seed bsr 16, (Seed bsl 3) + 7}).
 
 %%%-----------------------------------------------------------------------------
-%%% MUTATION
+%% MUTATION
 %%%-----------------------------------------------------------------------------
--doc """
-Apply one mutation operator to `Bin`.
-
-`Corpus` supplies the partner for the splice operator. An empty corpus falls
-back to an operator that needs no partner.
-""".
--spec mutate(binary(), [binary()], state()) -> {binary(), state()}.
-mutate(Bin, Corpus, S0) ->
-    {Op, S1} = pick(ops(Bin), S0),
-    apply_op(Op, Bin, Corpus, S1).
-
--spec ops(binary()) -> [op(), ...].
-ops(<<>>) ->
-    [grow, insert_slice, splice];
-ops(_Bin) ->
-    [
-        flip_bit,
-        replace_byte,
-        special_byte,
-        truncate,
-        grow,
-        insert_slice,
-        delete_slice,
-        splice,
-        repeat_slice,
-        extreme_int
-    ].
-
 -spec apply_op(op(), binary(), [binary()], state()) -> {binary(), state()}.
 apply_op(flip_bit, Bin, _Corpus, S0) ->
     {Pos, S1} = uniform0(byte_size(Bin), S0),
@@ -145,10 +117,6 @@ apply_op(extreme_int, Bin, Corpus, S0) ->
             {<<Pre/binary, Value:Bits, Post/binary>>, S3}
     end.
 
--spec specials() -> [byte(), ...].
-specials() ->
-    [0, 1, 9, 10, 13, 32, $:, $;, $,, $/, $%, $", 126, 127, 16#80, 16#C0, 16#FE, 16#FF].
-
 -spec extremes(pos_integer()) -> [non_neg_integer(), ...].
 extremes(Width) ->
     Bits = Width * 8,
@@ -156,8 +124,40 @@ extremes(Width) ->
     Half = Max bsr 1,
     [0, 1, 126, 127, 128, Half, Half + 1, Max - 1, Max].
 
+-doc """
+Apply one mutation operator to `Bin`.
+
+`Corpus` supplies the partner for the splice operator. An empty corpus falls
+back to an operator that needs no partner.
+""".
+-spec mutate(binary(), [binary()], state()) -> {binary(), state()}.
+mutate(Bin, Corpus, S0) ->
+    {Op, S1} = pick(ops(Bin), S0),
+    apply_op(Op, Bin, Corpus, S1).
+
+-spec ops(binary()) -> [op(), ...].
+ops(<<>>) ->
+    [grow, insert_slice, splice];
+ops(_Bin) ->
+    [
+        flip_bit,
+        replace_byte,
+        special_byte,
+        truncate,
+        grow,
+        insert_slice,
+        delete_slice,
+        splice,
+        repeat_slice,
+        extreme_int
+    ].
+
+-spec specials() -> [byte(), ...].
+specials() ->
+    [0, 1, 9, 10, 13, 32, $:, $;, $,, $/, $%, $", 126, 127, 16#80, 16#C0, 16#FE, 16#FF].
+
 %%%-----------------------------------------------------------------------------
-%%% RANDOM BYTES
+%% RANDOM BYTES
 %%%-----------------------------------------------------------------------------
 -doc "Draw `N` uniform random bytes.".
 -spec random_bytes(non_neg_integer(), state()) -> {binary(), state()}.
@@ -167,7 +167,7 @@ random_bytes(N, S) when N > 0 ->
     rand:bytes_s(N, S).
 
 %%%-----------------------------------------------------------------------------
-%%% STRUCTURE AWARE GENERATION
+%% STRUCTURE AWARE GENERATION
 %%%-----------------------------------------------------------------------------
 -doc """
 Build one input that has the shape the target expects, with a hostile value in
@@ -194,13 +194,24 @@ structured(multipart, S0) ->
     multipart_body(S0).
 
 %%%-----------------------------------------------------------------------------
-%%% WEBSOCKET (RFC 6455 SECTION 5.2)
+%% WEBSOCKET (RFC 6455 SECTION 5.2)
 %%%-----------------------------------------------------------------------------
+-spec ws_declared(short | ext16 | ext64, non_neg_integer(), state()) ->
+    {non_neg_integer(), state()}.
+ws_declared(short, PayloadLen, S) ->
+    pick([min(PayloadLen, 125), 0, 1, 125], S);
+ws_declared(ext16, PayloadLen, S) ->
+    pick([PayloadLen, 0, 125, 126, 16#FFFE, 16#FFFF], S);
+ws_declared(ext64, PayloadLen, S) ->
+    pick([PayloadLen, 0, 16#10000, 16#7FFFFFFF, 1 bsl 62, (1 bsl 63) - 1, (1 bsl 64) - 1], S).
+
 -spec ws_frame(state()) -> {binary(), state()}.
 ws_frame(S0) ->
     {Fin, S1} = uniform0(2, S0),
     {Rsv, S2} = pick([0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7], S1),
-    {Opcode, S3} = pick([0, 1, 2, 8, 9, 10, 0, 1, 2, 8, 9, 10, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15], S2),
+    {Opcode, S3} = pick(
+        [0, 1, 2, 8, 9, 10, 0, 1, 2, 8, 9, 10, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15], S2
+    ),
     {Mask, S4} = uniform0(2, S3),
     {PayloadLen, S5} = uniform0(40, S4),
     {Payload, S6} = random_bytes(PayloadLen, S5),
@@ -226,15 +237,6 @@ ws_frames(N, S0, Acc) ->
     {Frame, S1} = ws_frame(S0),
     ws_frames(N - 1, S1, [Frame | Acc]).
 
--spec ws_declared(short | ext16 | ext64, non_neg_integer(), state()) ->
-    {non_neg_integer(), state()}.
-ws_declared(short, PayloadLen, S) ->
-    pick([min(PayloadLen, 125), 0, 1, 125], S);
-ws_declared(ext16, PayloadLen, S) ->
-    pick([PayloadLen, 0, 125, 126, 16#FFFE, 16#FFFF], S);
-ws_declared(ext64, PayloadLen, S) ->
-    pick([PayloadLen, 0, 16#10000, 16#7FFFFFFF, 1 bsl 62, (1 bsl 63) - 1, (1 bsl 64) - 1], S).
-
 -spec ws_header(short | ext16 | ext64, 0..1, 0..7, 0..15, 0..1, non_neg_integer()) -> binary().
 ws_header(short, Fin, Rsv, Opcode, Mask, Len) ->
     <<Fin:1, Rsv:3, Opcode:4, Mask:1, Len:7>>;
@@ -250,13 +252,15 @@ ws_mask_key(1, S) ->
     random_bytes(4, S).
 
 %%%-----------------------------------------------------------------------------
-%%% HTTP/2 FRAME (RFC 9113 SECTION 4.1)
+%% HTTP/2 FRAME (RFC 9113 SECTION 4.1)
 %%%-----------------------------------------------------------------------------
 -spec h2_frame(state()) -> {binary(), state()}.
 h2_frame(S0) ->
     {PayloadLen, S1} = uniform0(48, S0),
     {Payload, S2} = random_bytes(PayloadLen, S1),
-    {Declared, S3} = pick([PayloadLen, 0, 1, 4, 5, 8, 16383, 16384, 16385, 16#FFFFFE, 16#FFFFFF], S2),
+    {Declared, S3} = pick(
+        [PayloadLen, 0, 1, 4, 5, 8, 16383, 16384, 16385, 16#FFFFFE, 16#FFFFFF], S2
+    ),
     {Type, S4} = pick([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16#7F, 16#FF], S3),
     {Flags, S5} = uniform0(256, S4),
     {StreamId, S6} = pick([0, 1, 2, 3, 16#7FFFFFFE, 16#7FFFFFFF], S5),
@@ -265,7 +269,7 @@ h2_frame(S0) ->
     {<<Prefix/binary, Frame/binary>>, S7}.
 
 %%%-----------------------------------------------------------------------------
-%%% HTTP/3 FRAME (RFC 9114 SECTION 7.1)
+%% HTTP/3 FRAME (RFC 9114 SECTION 7.1)
 %%%-----------------------------------------------------------------------------
 -spec h3_frame(state()) -> {binary(), state()}.
 h3_frame(S0) ->
@@ -278,32 +282,42 @@ h3_frame(S0) ->
 
 -spec h3_varints() -> [non_neg_integer(), ...].
 h3_varints() ->
-    [0, 1, 3, 4, 5, 7, 16#0D, 16#21, 62, 63, 64, 16382, 16383, 16384, 16#3FFFFFFF, 16#3FFFFFFFFFFFFFFF].
+    [
+        0,
+        1,
+        3,
+        4,
+        5,
+        7,
+        16#0D,
+        16#21,
+        62,
+        63,
+        64,
+        16382,
+        16383,
+        16384,
+        16#3FFFFFFF,
+        16#3FFFFFFFFFFFFFFF
+    ].
 
-%%%-----------------------------------------------------------------------------
-%%% QPACK FIELD SECTION (RFC 9204 SECTION 4.5)
-%%%
-%%% The bytes are laid out here rather than taken from `nhttp_qpack_field_line',
-%%% so that a defect in the encoder cannot narrow what the generator reaches.
-%%% Names and values are drawn from a set that mixes conformant octets with the
-%%% ones that RFC 9113 Section 8.2.1 refuses.
-%%%-----------------------------------------------------------------------------
--spec qpack_section(state()) -> {binary(), state()}.
-qpack_section(S0) ->
-    {EncodedRIC, S1} = pick([0, 0, 0, 1, 2, 3, 17, 128, 254], S0),
-    {Sign, S2} = uniform0(2, S1),
-    {DeltaBase, S3} = pick([0, 0, 1, 2, 3, 17, 126], S2),
-    {Count, S4} = uniform0(5, S3),
-    {Reps, S5} = qpack_reps(Count, S4, []),
-    Prefix = <<EncodedRIC:8, Sign:1, DeltaBase:7>>,
-    {<<Prefix/binary, (iolist_to_binary(Reps))/binary>>, S5}.
-
--spec qpack_reps(non_neg_integer(), state(), [binary()]) -> {[binary()], state()}.
-qpack_reps(0, S, Acc) ->
-    {lists:reverse(Acc), S};
-qpack_reps(N, S0, Acc) ->
-    {Rep, S1} = qpack_rep(S0),
-    qpack_reps(N - 1, S1, [Rep | Acc]).
+-spec qpack_name(state()) -> {binary(), state()}.
+qpack_name(S) ->
+    pick(
+        [
+            <<"x-a">>,
+            <<":path">>,
+            <<"cookie">>,
+            <<"X-A">>,
+            <<"x a">>,
+            <<"x:a">>,
+            <<>>,
+            <<"x", 0, "a">>,
+            <<"x", 127, "a">>,
+            <<"x", 16#FF, "a">>
+        ],
+        S
+    ).
 
 -spec qpack_rep(state()) -> {binary(), state()}.
 qpack_rep(S0) ->
@@ -341,23 +355,30 @@ qpack_rep(literal, S0) ->
     Head = <<2#001:3, Never:1, 0:1, (byte_size(Name)):3>>,
     {<<Head/binary, Name/binary, (qpack_string(Value))/binary>>, S3}.
 
--spec qpack_name(state()) -> {binary(), state()}.
-qpack_name(S) ->
-    pick(
-        [
-            <<"x-a">>,
-            <<":path">>,
-            <<"cookie">>,
-            <<"X-A">>,
-            <<"x a">>,
-            <<"x:a">>,
-            <<>>,
-            <<"x", 0, "a">>,
-            <<"x", 127, "a">>,
-            <<"x", 16#FF, "a">>
-        ],
-        S
-    ).
+-spec qpack_reps(non_neg_integer(), state(), [binary()]) -> {[binary()], state()}.
+qpack_reps(0, S, Acc) ->
+    {lists:reverse(Acc), S};
+qpack_reps(N, S0, Acc) ->
+    {Rep, S1} = qpack_rep(S0),
+    qpack_reps(N - 1, S1, [Rep | Acc]).
+
+-spec qpack_section(state()) -> {binary(), state()}.
+qpack_section(S0) ->
+    {EncodedRIC, S1} = pick([0, 0, 0, 1, 2, 3, 17, 128, 254], S0),
+    {Sign, S2} = uniform0(2, S1),
+    {DeltaBase, S3} = pick([0, 0, 1, 2, 3, 17, 126], S2),
+    {Count, S4} = uniform0(5, S3),
+    {Reps, S5} = qpack_reps(Count, S4, []),
+    Prefix = <<EncodedRIC:8, Sign:1, DeltaBase:7>>,
+    {<<Prefix/binary, (iolist_to_binary(Reps))/binary>>, S5}.
+
+-doc """
+A string literal with the Huffman bit clear and a 7 bit prefixed length
+(RFC 9204 Section 4.1.2). Every drawn value is below 127 octets.
+""".
+-spec qpack_string(binary()) -> binary().
+qpack_string(Value) ->
+    <<0:1, (byte_size(Value)):7, Value/binary>>.
 
 -spec qpack_value(state()) -> {binary(), state()}.
 qpack_value(S) ->
@@ -376,20 +397,6 @@ qpack_value(S) ->
         S
     ).
 
-%% A string literal with the Huffman bit clear and a 7 bit prefixed length
-%% (RFC 9204 Section 4.1.2). Every drawn value is below 127 octets.
--spec qpack_string(binary()) -> binary().
-qpack_string(Value) ->
-    <<0:1, (byte_size(Value)):7, Value/binary>>.
-
-%%%-----------------------------------------------------------------------------
-
-%%%-----------------------------------------------------------------------------
-%%% HPACK FIELD BLOCK (RFC 7541 SECTION 6)
-%%%
-%%% The six representations of RFC 7541 Section 6, with the name and value pools
-%%% of `qpack_name/1' and `qpack_value/1', which mix conformant octets with the
-%%% ones that RFC 9113 Section 8.2.1 refuses.
 %%%-----------------------------------------------------------------------------
 -spec hpack_block(state()) -> {binary(), state()}.
 hpack_block(S0) ->
@@ -397,18 +404,17 @@ hpack_block(S0) ->
     {Reps, S2} = hpack_reps(Count, S1, []),
     {iolist_to_binary(Reps), S2}.
 
--spec hpack_reps(non_neg_integer(), state(), [binary()]) -> {[binary()], state()}.
-hpack_reps(0, S, Acc) ->
-    {lists:reverse(Acc), S};
-hpack_reps(N, S0, Acc) ->
-    {Rep, S1} = hpack_rep(S0),
-    hpack_reps(N - 1, S1, [Rep | Acc]).
-
 -spec hpack_rep(state()) -> {binary(), state()}.
 hpack_rep(S0) ->
     {Kind, S1} = pick(
-        [indexed, indexed_incremental, literal_incremental, indexed_plain, literal_plain,
-            table_size],
+        [
+            indexed,
+            indexed_incremental,
+            literal_incremental,
+            indexed_plain,
+            literal_plain,
+            table_size
+        ],
         S0
     ),
     hpack_rep(Kind, S1).
@@ -439,36 +445,59 @@ hpack_rep(table_size, S0) ->
     {Size, S1} = pick([0, 1, 30, 31], S0),
     {<<2#001:3, Size:5>>, S1}.
 
-%% A string literal with the Huffman bit clear and a 7 bit prefixed length
-%% (RFC 7541 Section 5.2). Every drawn name and value is below 127 octets.
+-spec hpack_reps(non_neg_integer(), state(), [binary()]) -> {[binary()], state()}.
+hpack_reps(0, S, Acc) ->
+    {lists:reverse(Acc), S};
+hpack_reps(N, S0, Acc) ->
+    {Rep, S1} = hpack_rep(S0),
+    hpack_reps(N - 1, S1, [Rep | Acc]).
+
+-doc """
+A string literal with the Huffman bit clear and a 7 bit prefixed length
+(RFC 7541 Section 5.2). Every drawn name and value is below 127 octets.
+""".
 -spec hpack_string(binary()) -> binary().
 hpack_string(Value) ->
     <<0:1, (byte_size(Value)):7, Value/binary>>.
-%%%-----------------------------------------------------------------------------
-%%% HTTP/1.1 MESSAGE (RFC 9112 SECTION 2.1)
-%%%-----------------------------------------------------------------------------
--spec h1_message(state()) -> {binary(), state()}.
-h1_message(S0) ->
-    {Start, S1} = h1_start_line(S0),
-    {Count, S2} = uniform0(4, S1),
-    {Fields, S3} = h1_fields(Count, S2),
-    {Body, S4} = pick(h1_bodies(), S3),
-    {<<Start/binary, Fields/binary, "\r\n", Body/binary>>, S4}.
 
--spec h1_start_line(state()) -> {binary(), state()}.
-h1_start_line(S0) ->
-    case pick([request, response], S0) of
-        {request, S1} ->
-            {Method, S2} = pick(h1_methods(), S1),
-            {Target, S3} = pick(h1_targets(), S2),
-            {Version, S4} = pick(h1_versions(), S3),
-            {<<Method/binary, " ", Target/binary, " ", Version/binary, "\r\n">>, S4};
-        {response, S1} ->
-            {Version, S2} = pick(h1_versions(), S1),
-            {Status, S3} = pick(h1_statuses(), S2),
-            {Reason, S4} = pick([<<"OK">>, <<"OK">>, <<"Not Found">>, <<>>, <<"\t">>], S3),
-            {<<Version/binary, " ", Status/binary, " ", Reason/binary, "\r\n">>, S4}
-    end.
+%%%-----------------------------------------------------------------------------
+%% HTTP/1.1 MESSAGE (RFC 9112 SECTION 2.1)
+%%%-----------------------------------------------------------------------------
+-spec h1_benign_fields() -> [binary(), ...].
+h1_benign_fields() ->
+    [
+        <<"Host: x">>,
+        <<"Accept: */*">>,
+        <<"User-Agent: fuzz">>,
+        <<"Connection: keep-alive">>,
+        <<"Content-Type: text/plain">>,
+        <<"Cookie: a=b; c=d">>,
+        <<"Content-Length: 0">>
+    ].
+
+-spec h1_benign_lines(non_neg_integer(), state(), [binary()]) -> {[binary()], state()}.
+h1_benign_lines(0, S, Acc) ->
+    {Acc, S};
+h1_benign_lines(N, S0, Acc) ->
+    {Line, S1} = pick(h1_benign_fields(), S0),
+    h1_benign_lines(N - 1, S1, [Line | Acc]).
+
+-spec h1_bodies() -> [binary(), ...].
+h1_bodies() ->
+    [
+        <<>>,
+        <<>>,
+        <<>>,
+        <<"hello">>,
+        <<"0\r\n\r\n">>,
+        <<"5\r\nhello\r\n0\r\n\r\n">>,
+        <<"-1\r\n">>,
+        <<"+5\r\nhello\r\n">>,
+        <<"FFFFFFFFFFFFFFFF\r\n">>,
+        <<"5\r\nhi\r\n">>,
+        <<"0\r\nX: y\r\n\r\n">>,
+        <<"\r\n">>
+    ].
 
 -doc """
 A field block of benign lines with at most one hostile line spliced into it.
@@ -484,12 +513,30 @@ h1_fields(Count, S0) ->
     {Lines, S3} = h1_inject(Hostile, Benign, S2),
     {iolist_to_binary([[Line, "\r\n"] || Line <- Lines]), S3}.
 
--spec h1_benign_lines(non_neg_integer(), state(), [binary()]) -> {[binary()], state()}.
-h1_benign_lines(0, S, Acc) ->
-    {Acc, S};
-h1_benign_lines(N, S0, Acc) ->
-    {Line, S1} = pick(h1_benign_fields(), S0),
-    h1_benign_lines(N - 1, S1, [Line | Acc]).
+-spec h1_hostile_fields() -> [binary(), ...].
+h1_hostile_fields() ->
+    [
+        <<"Content-Length: -1">>,
+        <<"Content-Length: +1">>,
+        <<"Content-Length: 99999999999999999999999999">>,
+        <<"Content-Length: 1\r\nContent-Length: 2">>,
+        <<"Content-Length: 5, 5">>,
+        <<"Transfer-Encoding: chunked">>,
+        <<"Transfer-Encoding: chunked, chunked">>,
+        <<"Transfer-Encoding: gzip">>,
+        <<"Transfer-Encoding: chunked\r\nContent-Length: 5">>,
+        <<"Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip">>,
+        <<"Cookie: a=\"b\r\nX: y\"">>,
+        <<"Set-Cookie: a=b\r\nX: y">>,
+        <<"X: ", 0>>,
+        <<"X", 0, ": y">>,
+        <<": y">>,
+        <<"X:">>,
+        <<" X: y">>,
+        <<"X : y">>,
+        <<"Content-Encoding: gzip">>,
+        <<"Connection: keep-alive, close">>
+    ].
 
 -spec h1_hostile_line(state()) -> {none | binary(), state()}.
 h1_hostile_line(S0) ->
@@ -505,6 +552,14 @@ h1_inject(Line, Lines, S0) ->
     {Pos, S1} = uniform0(length(Lines) + 1, S0),
     {Before, After} = lists:split(Pos, Lines),
     {Before ++ [Line | After], S1}.
+
+-spec h1_message(state()) -> {binary(), state()}.
+h1_message(S0) ->
+    {Start, S1} = h1_start_line(S0),
+    {Count, S2} = uniform0(4, S1),
+    {Fields, S3} = h1_fields(Count, S2),
+    {Body, S4} = pick(h1_bodies(), S3),
+    {<<Start/binary, Fields/binary, "\r\n", Body/binary>>, S4}.
 
 -doc "The valid tokens repeat, so about half of the start lines are well formed.".
 -spec h1_methods() -> [binary(), ...].
@@ -525,6 +580,38 @@ h1_methods() ->
         <<"GET\r\nX">>,
         <<16#80, 16#81>>,
         <<"get">>
+    ].
+
+-spec h1_start_line(state()) -> {binary(), state()}.
+h1_start_line(S0) ->
+    case pick([request, response], S0) of
+        {request, S1} ->
+            {Method, S2} = pick(h1_methods(), S1),
+            {Target, S3} = pick(h1_targets(), S2),
+            {Version, S4} = pick(h1_versions(), S3),
+            {<<Method/binary, " ", Target/binary, " ", Version/binary, "\r\n">>, S4};
+        {response, S1} ->
+            {Version, S2} = pick(h1_versions(), S1),
+            {Status, S3} = pick(h1_statuses(), S2),
+            {Reason, S4} = pick([<<"OK">>, <<"OK">>, <<"Not Found">>, <<>>, <<"\t">>], S3),
+            {<<Version/binary, " ", Status/binary, " ", Reason/binary, "\r\n">>, S4}
+    end.
+
+-spec h1_statuses() -> [binary(), ...].
+h1_statuses() ->
+    [
+        <<"200">>,
+        <<"200">>,
+        <<"404">>,
+        <<"500">>,
+        <<"099">>,
+        <<"1000">>,
+        <<"-1">>,
+        <<"+200">>,
+        <<"2 0">>,
+        <<"abc">>,
+        <<>>,
+        <<"0x1f4">>
     ].
 
 -spec h1_targets() -> [binary(), ...].
@@ -562,127 +649,9 @@ h1_versions() ->
         <<"ICE/1.0">>
     ].
 
--spec h1_statuses() -> [binary(), ...].
-h1_statuses() ->
-    [
-        <<"200">>,
-        <<"200">>,
-        <<"404">>,
-        <<"500">>,
-        <<"099">>,
-        <<"1000">>,
-        <<"-1">>,
-        <<"+200">>,
-        <<"2 0">>,
-        <<"abc">>,
-        <<>>,
-        <<"0x1f4">>
-    ].
-
--spec h1_benign_fields() -> [binary(), ...].
-h1_benign_fields() ->
-    [
-        <<"Host: x">>,
-        <<"Accept: */*">>,
-        <<"User-Agent: fuzz">>,
-        <<"Connection: keep-alive">>,
-        <<"Content-Type: text/plain">>,
-        <<"Cookie: a=b; c=d">>,
-        <<"Content-Length: 0">>
-    ].
-
--spec h1_hostile_fields() -> [binary(), ...].
-h1_hostile_fields() ->
-    [
-        <<"Content-Length: -1">>,
-        <<"Content-Length: +1">>,
-        <<"Content-Length: 99999999999999999999999999">>,
-        <<"Content-Length: 1\r\nContent-Length: 2">>,
-        <<"Content-Length: 5, 5">>,
-        <<"Transfer-Encoding: chunked">>,
-        <<"Transfer-Encoding: chunked, chunked">>,
-        <<"Transfer-Encoding: gzip">>,
-        <<"Transfer-Encoding: chunked\r\nContent-Length: 5">>,
-        <<"Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip">>,
-        <<"Cookie: a=\"b\r\nX: y\"">>,
-        <<"Set-Cookie: a=b\r\nX: y">>,
-        <<"X: ", 0>>,
-        <<"X", 0, ": y">>,
-        <<": y">>,
-        <<"X:">>,
-        <<" X: y">>,
-        <<"X : y">>,
-        <<"Content-Encoding: gzip">>,
-        <<"Connection: keep-alive, close">>
-    ].
-
--spec h1_bodies() -> [binary(), ...].
-h1_bodies() ->
-    [
-        <<>>,
-        <<>>,
-        <<>>,
-        <<"hello">>,
-        <<"0\r\n\r\n">>,
-        <<"5\r\nhello\r\n0\r\n\r\n">>,
-        <<"-1\r\n">>,
-        <<"+5\r\nhello\r\n">>,
-        <<"FFFFFFFFFFFFFFFF\r\n">>,
-        <<"5\r\nhi\r\n">>,
-        <<"0\r\nX: y\r\n\r\n">>,
-        <<"\r\n">>
-    ].
-
-
 %%%-----------------------------------------------------------------------------
-%%% ACCEPT-QUERY (RFC 10008 SECTION 3, RFC 9651 SECTION 4.2)
+%% ACCEPT-QUERY (RFC 10008 SECTION 3, RFC 9651 SECTION 4.2)
 %%%-----------------------------------------------------------------------------
--doc """
-A List of one to four members. Each member, parameter key and parameter value
-comes from its valid set three times in four and from its hostile set
-otherwise, so that a share of the inputs reaches the media range check and the
-round trip, and the rest break one rule of the grammar.
-""".
--spec accept_query_value(state()) -> {binary(), state()}.
-accept_query_value(S0) ->
-    {Lead, S1} = pick([<<>>, <<>>, <<" ">>, <<"  ">>, <<"\t">>], S0),
-    {Count, S2} = uniform(4, S1),
-    {Members, S3} = accept_query_members(Count, S2, []),
-    {Tail, S4} = pick([<<>>, <<>>, <<>>, <<" ">>, <<"\t">>, <<",">>, <<" x">>], S3),
-    {iolist_to_binary([Lead, Members, Tail]), S4}.
-
--spec accept_query_members(pos_integer(), state(), [iodata()]) -> {iodata(), state()}.
-accept_query_members(1, S0, Acc) ->
-    {Member, S1} = accept_query_member(S0),
-    {lists:reverse([Member | Acc]), S1};
-accept_query_members(N, S0, Acc) ->
-    {Member, S1} = accept_query_member(S0),
-    {Sep, S2} = pick([<<", ">>, <<", ">>, <<",">>, <<" , ">>, <<"\t,\t">>, <<",,">>, <<" ">>], S1),
-    accept_query_members(N - 1, S2, [Sep, Member | Acc]).
-
--spec accept_query_member(state()) -> {iodata(), state()}.
-accept_query_member(S0) ->
-    {Bare, S1} = accept_query_piece(accept_query_bare_items(), S0),
-    {Count, S2} = uniform0(3, S1),
-    {Params, S3} = accept_query_params(Count, S2, []),
-    {[Bare, Params], S3}.
-
--spec accept_query_params(non_neg_integer(), state(), [iodata()]) -> {iodata(), state()}.
-accept_query_params(0, S, Acc) ->
-    {Acc, S};
-accept_query_params(N, S0, Acc) ->
-    {Space, S1} = pick([<<>>, <<>>, <<>>, <<>>, <<>>, <<" ">>, <<"\t">>], S0),
-    {Key, S2} = accept_query_piece(accept_query_param_keys(), S1),
-    {Value, S3} = accept_query_piece(accept_query_param_values(), S2),
-    accept_query_params(N - 1, S3, [Acc, $;, Space, Key, Value]).
-
--spec accept_query_piece({[binary(), ...], [binary(), ...]}, state()) -> {binary(), state()}.
-accept_query_piece({Valid, Hostile}, S0) ->
-    case uniform0(4, S0) of
-        {0, S1} -> pick(Hostile, S1);
-        {_, S1} -> pick(Valid, S1)
-    end.
-
 -spec accept_query_bare_items() -> {[binary(), ...], [binary(), ...]}.
 accept_query_bare_items() ->
     {
@@ -712,6 +681,22 @@ accept_query_bare_items() ->
         ]
     }.
 
+-spec accept_query_member(state()) -> {iodata(), state()}.
+accept_query_member(S0) ->
+    {Bare, S1} = accept_query_piece(accept_query_bare_items(), S0),
+    {Count, S2} = uniform0(3, S1),
+    {Params, S3} = accept_query_params(Count, S2, []),
+    {[Bare, Params], S3}.
+
+-spec accept_query_members(pos_integer(), state(), [iodata()]) -> {iodata(), state()}.
+accept_query_members(1, S0, Acc) ->
+    {Member, S1} = accept_query_member(S0),
+    {lists:reverse([Member | Acc]), S1};
+accept_query_members(N, S0, Acc) ->
+    {Member, S1} = accept_query_member(S0),
+    {Sep, S2} = pick([<<", ">>, <<", ">>, <<",">>, <<" , ">>, <<"\t,\t">>, <<",,">>, <<" ">>], S1),
+    accept_query_members(N - 1, S2, [Sep, Member | Acc]).
+
 -spec accept_query_param_keys() -> {[binary(), ...], [binary(), ...]}.
 accept_query_param_keys() ->
     {[<<"charset">>, <<"a">>, <<"*x">>, <<"v1.2">>], [<<"A">>, <<"1">>, <<>>]}.
@@ -736,8 +721,38 @@ accept_query_param_values() ->
         ]
     }.
 
+-spec accept_query_params(non_neg_integer(), state(), [iodata()]) -> {iodata(), state()}.
+accept_query_params(0, S, Acc) ->
+    {Acc, S};
+accept_query_params(N, S0, Acc) ->
+    {Space, S1} = pick([<<>>, <<>>, <<>>, <<>>, <<>>, <<" ">>, <<"\t">>], S0),
+    {Key, S2} = accept_query_piece(accept_query_param_keys(), S1),
+    {Value, S3} = accept_query_piece(accept_query_param_values(), S2),
+    accept_query_params(N - 1, S3, [Acc, $;, Space, Key, Value]).
+
+-spec accept_query_piece({[binary(), ...], [binary(), ...]}, state()) -> {binary(), state()}.
+accept_query_piece({Valid, Hostile}, S0) ->
+    case uniform0(4, S0) of
+        {0, S1} -> pick(Hostile, S1);
+        {_, S1} -> pick(Valid, S1)
+    end.
+
+-doc """
+A List of one to four members. Each member, parameter key and parameter value
+comes from its valid set three times in four and from its hostile set
+otherwise, so that a share of the inputs reaches the media range check and the
+round trip, and the rest break one rule of the grammar.
+""".
+-spec accept_query_value(state()) -> {binary(), state()}.
+accept_query_value(S0) ->
+    {Lead, S1} = pick([<<>>, <<>>, <<" ">>, <<"  ">>, <<"\t">>], S0),
+    {Count, S2} = uniform(4, S1),
+    {Members, S3} = accept_query_members(Count, S2, []),
+    {Tail, S4} = pick([<<>>, <<>>, <<>>, <<" ">>, <<"\t">>, <<",">>, <<" x">>], S3),
+    {iolist_to_binary([Lead, Members, Tail]), S4}.
+
 %%%-----------------------------------------------------------------------------
-%%% MULTIPART (RFC 2046 SECTION 5.1.1)
+%% MULTIPART (RFC 2046 SECTION 5.1.1)
 %%%-----------------------------------------------------------------------------
 -doc """
 A `multipart/*` body that starts with its dash-boundary, so that the target
@@ -750,7 +765,13 @@ delimiter.
 -spec multipart_body(state()) -> {binary(), state()}.
 multipart_body(S0) ->
     {Boundary, S1} = pick(
-        [<<"bnd">>, <<"----WebKitFormBoundaryoxzpgIBEWKgvlvmd">>, <<"a">>, <<"x y">>, <<"'()+_,-./:=?">>],
+        [
+            <<"bnd">>,
+            <<"----WebKitFormBoundaryoxzpgIBEWKgvlvmd">>,
+            <<"a">>,
+            <<"x y">>,
+            <<"'()+_,-./:=?">>
+        ],
         S0
     ),
     {Preamble, S2} = pick(
@@ -760,30 +781,29 @@ multipart_body(S0) ->
     {Count, S3} = uniform0(6, S2),
     {Parts, S4} = multipart_parts(Count, Boundary, S3, []),
     {Close, S5} = pick(
-        [<<"--">>, <<"--">>, <<"--\r\n">>, <<"-- \t\r\nepilogue">>, <<"-">>, <<>>, <<"-x">>, <<" --">>],
+        [
+            <<"--">>,
+            <<"--">>,
+            <<"--\r\n">>,
+            <<"-- \t\r\nepilogue">>,
+            <<"-">>,
+            <<>>,
+            <<"-x">>,
+            <<" --">>
+        ],
         S4
     ),
     {iolist_to_binary([Preamble, "--", Boundary, Parts, Close]), S5}.
-
--spec multipart_parts(non_neg_integer(), binary(), state(), [iodata()]) -> {iodata(), state()}.
-multipart_parts(0, _Boundary, S, Acc) ->
-    {lists:reverse(Acc), S};
-multipart_parts(N, Boundary, S0, Acc) ->
-    {LineEnd, S1} = pick(
-        [<<"\r\n">>, <<"\r\n">>, <<"\r\n">>, <<"\r\n">>, <<" \t\r\n">>, <<"\n">>, <<"\r">>, <<"x\r\n">>],
-        S0
-    ),
-    {Headers, S2} = pick(multipart_header_blocks(), S1),
-    {Body, S3} = multipart_part_body(Boundary, S2),
-    multipart_parts(N - 1, Boundary, S3, [[LineEnd, Headers, Body, "\r\n--", Boundary] | Acc]).
 
 -spec multipart_header_blocks() -> [binary(), ...].
 multipart_header_blocks() ->
     [
         <<"\r\n">>,
         <<"Content-Disposition: form-data; name=\"a\"\r\n\r\n">>,
-        <<"Content-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
-          "Content-Type: text/plain\r\n\r\n">>,
+        <<
+            "Content-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
+            "Content-Type: text/plain\r\n\r\n"
+        >>,
         <<"content-type: text/plain\r\nx: y\r\n\r\n">>,
         <<"a: ", 16#80, 16#FF, "\r\n\r\n">>,
         <<"a: b\nc: d\r\n\r\n">>,
@@ -818,9 +838,35 @@ multipart_part_body(Boundary, S0) ->
     ),
     {<<Octets/binary, Tail/binary>>, S4}.
 
+-spec multipart_parts(non_neg_integer(), binary(), state(), [iodata()]) -> {iodata(), state()}.
+multipart_parts(0, _Boundary, S, Acc) ->
+    {lists:reverse(Acc), S};
+multipart_parts(N, Boundary, S0, Acc) ->
+    {LineEnd, S1} = pick(
+        [
+            <<"\r\n">>,
+            <<"\r\n">>,
+            <<"\r\n">>,
+            <<"\r\n">>,
+            <<" \t\r\n">>,
+            <<"\n">>,
+            <<"\r">>,
+            <<"x\r\n">>
+        ],
+        S0
+    ),
+    {Headers, S2} = pick(multipart_header_blocks(), S1),
+    {Body, S3} = multipart_part_body(Boundary, S2),
+    multipart_parts(N - 1, Boundary, S3, [[LineEnd, Headers, Body, "\r\n--", Boundary] | Acc]).
+
 %%%-----------------------------------------------------------------------------
-%%% RANDOM PRIMITIVES
+%% RANDOM PRIMITIVES
 %%%-----------------------------------------------------------------------------
+-spec pick([T, ...], state()) -> {T, state()}.
+pick(List, S0) ->
+    {I, S1} = uniform(length(List), S0),
+    {lists:nth(I, List), S1}.
+
 -spec uniform(pos_integer(), state()) -> {pos_integer(), state()}.
 uniform(N, S) when N >= 1 ->
     rand:uniform_s(N, S).
@@ -829,8 +875,3 @@ uniform(N, S) when N >= 1 ->
 uniform0(N, S) when N >= 1 ->
     {X, S1} = rand:uniform_s(N, S),
     {X - 1, S1}.
-
--spec pick([T, ...], state()) -> {T, state()}.
-pick(List, S0) ->
-    {I, S1} = uniform(length(List), S0),
-    {lists:nth(I, List), S1}.

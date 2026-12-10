@@ -935,66 +935,6 @@ recv_new_uni_stream(Conn, StreamId, Data, Fin) ->
 recv_request_stream(Conn, StreamId, Data, Fin) ->
     recv_frames(Conn, request, StreamId, Data, Fin).
 
--spec remaining_state(data | skip, non_neg_integer()) -> recv_frame().
-remaining_state(_Mode, 0) -> idle;
-remaining_state(data, Left) -> {data, Left};
-remaining_state(skip, Left) -> {skip, Left}.
-
--spec start_frame(
-    conn(),
-    stream_kind(),
-    nhttp_lib:stream_id(),
-    nhttp_h3_frame:frame_type(),
-    non_neg_integer(),
-    binary(),
-    fin(),
-    [event()],
-    [action()]
-) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
-start_frame(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions) ->
-    maybe
-        ok ?= check_frame_start(Conn, Kind, StreamId, Type, Length),
-        start_payload(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions)
-    end.
-
--spec start_payload(
-    conn(),
-    stream_kind(),
-    nhttp_lib:stream_id(),
-    nhttp_h3_frame:frame_type(),
-    non_neg_integer(),
-    binary(),
-    fin(),
-    [event()],
-    [action()]
-) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
-start_payload(Conn, Kind, StreamId, data, 0, Rest, Fin, Events, Actions) ->
-    case data_piece(Conn, StreamId, <<>>, Fin =:= fin andalso Rest =:= <<>>) of
-        {ok, NewConn, Event} ->
-            read_frames(NewConn, Kind, StreamId, idle, Rest, Fin, [Event | Events], Actions);
-        {error, _} = E ->
-            E
-    end;
-start_payload(Conn, Kind, StreamId, data, Length, Rest, Fin, Events, Actions) ->
-    read_frames(Conn, Kind, StreamId, {data, Length}, Rest, Fin, Events, Actions);
-start_payload(Conn, Kind, StreamId, {unknown, _}, Length, Rest, Fin, Events, Actions) ->
-    read_frames(Conn, Kind, StreamId, remaining_state(skip, Length), Rest, Fin, Events, Actions);
-start_payload(Conn, Kind, StreamId, Type, 0, Rest, Fin, Events, Actions) ->
-    finish_frame(Conn, Kind, StreamId, Type, <<>>, Rest, Fin, Events, Actions);
-start_payload(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions) ->
-    read_frames(Conn, Kind, StreamId, {frame, Type, Length, [], 0}, Rest, Fin, Events, Actions).
-
--spec take(pos_integer(), binary()) -> {binary(), binary(), non_neg_integer()}.
-take(Remaining, Data) when byte_size(Data) >= Remaining ->
-    <<Piece:Remaining/binary, Rest/binary>> = Data,
-    {Piece, Rest, 0};
-take(Remaining, Data) ->
-    {Data, <<>>, Remaining - byte_size(Data)}.
-
--spec truncated_frame_error() -> h3_error().
-truncated_frame_error() ->
-    {connection_error, h3_frame_error, <<"Stream ended inside a frame (RFC 9114 Section 7.1)">>}.
-
 -spec register_uni_stream(conn(), nhttp_lib:stream_id(), non_neg_integer(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]} | {error, h3_error()}.
 register_uni_stream(
@@ -1067,6 +1007,66 @@ register_uni_stream(Conn, StreamId, ?UNI_PUSH, _Rest, _Fin) ->
 register_uni_stream(Conn, StreamId, _Type, _Rest, _Fin) ->
     NewConn = add_ignored_uni(Conn, StreamId),
     {ok, [], NewConn, []}.
+
+-spec remaining_state(data | skip, non_neg_integer()) -> recv_frame().
+remaining_state(_Mode, 0) -> idle;
+remaining_state(data, Left) -> {data, Left};
+remaining_state(skip, Left) -> {skip, Left}.
+
+-spec start_frame(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    nhttp_h3_frame:frame_type(),
+    non_neg_integer(),
+    binary(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+start_frame(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions) ->
+    maybe
+        ok ?= check_frame_start(Conn, Kind, StreamId, Type, Length),
+        start_payload(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions)
+    end.
+
+-spec start_payload(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    nhttp_h3_frame:frame_type(),
+    non_neg_integer(),
+    binary(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+start_payload(Conn, Kind, StreamId, data, 0, Rest, Fin, Events, Actions) ->
+    case data_piece(Conn, StreamId, <<>>, Fin =:= fin andalso Rest =:= <<>>) of
+        {ok, NewConn, Event} ->
+            read_frames(NewConn, Kind, StreamId, idle, Rest, Fin, [Event | Events], Actions);
+        {error, _} = E ->
+            E
+    end;
+start_payload(Conn, Kind, StreamId, data, Length, Rest, Fin, Events, Actions) ->
+    read_frames(Conn, Kind, StreamId, {data, Length}, Rest, Fin, Events, Actions);
+start_payload(Conn, Kind, StreamId, {unknown, _}, Length, Rest, Fin, Events, Actions) ->
+    read_frames(Conn, Kind, StreamId, remaining_state(skip, Length), Rest, Fin, Events, Actions);
+start_payload(Conn, Kind, StreamId, Type, 0, Rest, Fin, Events, Actions) ->
+    finish_frame(Conn, Kind, StreamId, Type, <<>>, Rest, Fin, Events, Actions);
+start_payload(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions) ->
+    read_frames(Conn, Kind, StreamId, {frame, Type, Length, [], 0}, Rest, Fin, Events, Actions).
+
+-spec take(pos_integer(), binary()) -> {binary(), binary(), non_neg_integer()}.
+take(Remaining, Data) when byte_size(Data) >= Remaining ->
+    <<Piece:Remaining/binary, Rest/binary>> = Data,
+    {Piece, Rest, 0};
+take(Remaining, Data) ->
+    {Data, <<>>, Remaining - byte_size(Data)}.
+
+-spec truncated_frame_error() -> h3_error().
+truncated_frame_error() ->
+    {connection_error, h3_frame_error, <<"Stream ended inside a frame (RFC 9114 Section 7.1)">>}.
 
 %%%-----------------------------------------------------------------------------
 %% INTERNAL: HEADER DECODE / VALIDATE

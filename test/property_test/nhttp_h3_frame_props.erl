@@ -10,8 +10,22 @@ These properties are run via nhttp_props_SUITE.
 -include_lib("triq/include/triq.hrl").
 
 %%%-----------------------------------------------------------------------------
-%%% ROUNDTRIP PROPERTIES
+%% ROUNDTRIP PROPERTIES
 %%%-----------------------------------------------------------------------------
+-spec prop_cancel_push_roundtrip() -> triq:property().
+prop_cancel_push_roundtrip() ->
+    ?FORALL(
+        PushId,
+        varint_gen(),
+        begin
+            {ok, Frame} = nhttp_h3_frame:cancel_push(PushId),
+            Encoded = iolist_to_binary(Frame),
+            case nhttp_h3_frame:decode(Encoded) of
+                {ok, {cancel_push, PushId}, <<>>} -> true;
+                _ -> false
+            end
+        end
+    ).
 
 -spec prop_data_roundtrip() -> triq:property().
 prop_data_roundtrip() ->
@@ -23,6 +37,21 @@ prop_data_roundtrip() ->
             Encoded = iolist_to_binary(Frame),
             case nhttp_h3_frame:decode(Encoded) of
                 {ok, {data, Payload}, <<>>} -> true;
+                _ -> false
+            end
+        end
+    ).
+
+-spec prop_goaway_roundtrip() -> triq:property().
+prop_goaway_roundtrip() ->
+    ?FORALL(
+        Id,
+        varint_gen(),
+        begin
+            {ok, Frame} = nhttp_h3_frame:goaway(Id),
+            Encoded = iolist_to_binary(Frame),
+            case nhttp_h3_frame:decode(Encoded) of
+                {ok, {goaway, Id}, <<>>} -> true;
                 _ -> false
             end
         end
@@ -43,16 +72,31 @@ prop_headers_roundtrip() ->
         end
     ).
 
--spec prop_cancel_push_roundtrip() -> triq:property().
-prop_cancel_push_roundtrip() ->
+-spec prop_max_push_id_roundtrip() -> triq:property().
+prop_max_push_id_roundtrip() ->
     ?FORALL(
         PushId,
         varint_gen(),
         begin
-            {ok, Frame} = nhttp_h3_frame:cancel_push(PushId),
+            {ok, Frame} = nhttp_h3_frame:max_push_id(PushId),
             Encoded = iolist_to_binary(Frame),
             case nhttp_h3_frame:decode(Encoded) of
-                {ok, {cancel_push, PushId}, <<>>} -> true;
+                {ok, {max_push_id, PushId}, <<>>} -> true;
+                _ -> false
+            end
+        end
+    ).
+
+-spec prop_push_promise_roundtrip() -> triq:property().
+prop_push_promise_roundtrip() ->
+    ?FORALL(
+        {PushId, FieldSection},
+        {varint_gen(), binary()},
+        begin
+            {ok, Frame} = nhttp_h3_frame:push_promise(PushId, FieldSection),
+            Encoded = iolist_to_binary(Frame),
+            case nhttp_h3_frame:decode(Encoded) of
+                {ok, {push_promise, PushId, FieldSection}, <<>>} -> true;
                 _ -> false
             end
         end
@@ -75,55 +119,9 @@ prop_settings_roundtrip() ->
         end
     ).
 
--spec prop_push_promise_roundtrip() -> triq:property().
-prop_push_promise_roundtrip() ->
-    ?FORALL(
-        {PushId, FieldSection},
-        {varint_gen(), binary()},
-        begin
-            {ok, Frame} = nhttp_h3_frame:push_promise(PushId, FieldSection),
-            Encoded = iolist_to_binary(Frame),
-            case nhttp_h3_frame:decode(Encoded) of
-                {ok, {push_promise, PushId, FieldSection}, <<>>} -> true;
-                _ -> false
-            end
-        end
-    ).
-
--spec prop_goaway_roundtrip() -> triq:property().
-prop_goaway_roundtrip() ->
-    ?FORALL(
-        Id,
-        varint_gen(),
-        begin
-            {ok, Frame} = nhttp_h3_frame:goaway(Id),
-            Encoded = iolist_to_binary(Frame),
-            case nhttp_h3_frame:decode(Encoded) of
-                {ok, {goaway, Id}, <<>>} -> true;
-                _ -> false
-            end
-        end
-    ).
-
--spec prop_max_push_id_roundtrip() -> triq:property().
-prop_max_push_id_roundtrip() ->
-    ?FORALL(
-        PushId,
-        varint_gen(),
-        begin
-            {ok, Frame} = nhttp_h3_frame:max_push_id(PushId),
-            Encoded = iolist_to_binary(Frame),
-            case nhttp_h3_frame:decode(Encoded) of
-                {ok, {max_push_id, PushId}, <<>>} -> true;
-                _ -> false
-            end
-        end
-    ).
-
 %%%-----------------------------------------------------------------------------
-%%% STRUCTURAL PROPERTIES
+%% STRUCTURAL PROPERTIES
 %%%-----------------------------------------------------------------------------
-
 -spec prop_decode_returns_tail() -> triq:property().
 prop_decode_returns_tail() ->
     ?FORALL(
@@ -162,9 +160,8 @@ prop_incomplete_returns_more() ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% FUZZ TESTS
+%% FUZZ TESTS
 %%%-----------------------------------------------------------------------------
-
 -spec prop_random_binary_no_crash() -> triq:property().
 prop_random_binary_no_crash() ->
     ?FORALL(
@@ -177,34 +174,8 @@ prop_random_binary_no_crash() ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% GENERATORS
+%% GENERATORS
 %%%-----------------------------------------------------------------------------
-
--spec varint_gen() -> triq_dom:domain().
-varint_gen() ->
-    oneof([
-        int(0, 63),
-        int(64, 16383),
-        int(16384, 1073741823)
-    ]).
-
--spec h3_settings_gen() -> triq_dom:domain().
-h3_settings_gen() ->
-    ?LET(
-        SettingsList,
-        list(h3_setting_gen()),
-        maps:from_list(SettingsList)
-    ).
-
--spec h3_setting_gen() -> triq_dom:domain().
-h3_setting_gen() ->
-    oneof([
-        ?LET(V, varint_gen(), {qpack_max_table_capacity, V}),
-        ?LET(V, varint_gen(), {qpack_blocked_streams, V}),
-        ?LET(V, varint_gen(), {max_field_section_size, V}),
-        {enable_connect_protocol, bool()}
-    ]).
-
 -spec h3_frame_gen() -> triq_dom:domain().
 h3_frame_gen() ->
     oneof([
@@ -217,25 +188,56 @@ h3_frame_gen() ->
         ?LET(Id, varint_gen(), {max_push_id, Id})
     ]).
 
-%%%-----------------------------------------------------------------------------
-%%% HELPERS
-%%%-----------------------------------------------------------------------------
+-spec h3_setting_gen() -> triq_dom:domain().
+h3_setting_gen() ->
+    oneof([
+        ?LET(V, varint_gen(), {qpack_max_table_capacity, V}),
+        ?LET(V, varint_gen(), {qpack_blocked_streams, V}),
+        ?LET(V, varint_gen(), {max_field_section_size, V}),
+        {enable_connect_protocol, bool()}
+    ]).
 
+-spec h3_settings_gen() -> triq_dom:domain().
+h3_settings_gen() ->
+    ?LET(
+        SettingsList,
+        list(h3_setting_gen()),
+        maps:from_list(SettingsList)
+    ).
+
+-spec varint_gen() -> triq_dom:domain().
+varint_gen() ->
+    oneof([
+        int(0, 63),
+        int(64, 16383),
+        int(16384, 1073741823)
+    ]).
+
+%%%-----------------------------------------------------------------------------
+%% HELPERS
+%%%-----------------------------------------------------------------------------
 -spec encode_frame(tuple()) -> iodata().
 encode_frame({data, Payload}) ->
-    {ok, F} = nhttp_h3_frame:data(Payload), F;
+    {ok, F} = nhttp_h3_frame:data(Payload),
+    F;
 encode_frame({headers, FieldSection}) ->
-    {ok, F} = nhttp_h3_frame:headers(FieldSection), F;
+    {ok, F} = nhttp_h3_frame:headers(FieldSection),
+    F;
 encode_frame({cancel_push, PushId}) ->
-    {ok, F} = nhttp_h3_frame:cancel_push(PushId), F;
+    {ok, F} = nhttp_h3_frame:cancel_push(PushId),
+    F;
 encode_frame({settings, Settings}) ->
-    {ok, F} = nhttp_h3_frame:settings(Settings), F;
+    {ok, F} = nhttp_h3_frame:settings(Settings),
+    F;
 encode_frame({push_promise, PushId, FieldSection}) ->
-    {ok, F} = nhttp_h3_frame:push_promise(PushId, FieldSection), F;
+    {ok, F} = nhttp_h3_frame:push_promise(PushId, FieldSection),
+    F;
 encode_frame({goaway, Id}) ->
-    {ok, F} = nhttp_h3_frame:goaway(Id), F;
+    {ok, F} = nhttp_h3_frame:goaway(Id),
+    F;
 encode_frame({max_push_id, PushId}) ->
-    {ok, F} = nhttp_h3_frame:max_push_id(PushId), F.
+    {ok, F} = nhttp_h3_frame:max_push_id(PushId),
+    F.
 
 -spec settings_equivalent(
     nhttp_h3_frame:h3_settings(), nhttp_h3_frame:h3_settings()

@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, v1},
@@ -20,6 +19,12 @@ all() ->
         {group, framing},
         {group, malformed}
     ].
+
+end_per_group(_Group, _Config) -> ok.
+
+end_per_suite(_Config) -> ok.
+
+end_per_testcase(_TestCase, _Config) -> ok.
 
 groups() ->
     [
@@ -72,16 +77,28 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) -> Config.
-end_per_suite(_Config) -> ok.
 init_per_group(_Group, Config) -> Config.
-end_per_group(_Group, _Config) -> ok.
+
+init_per_suite(Config) -> Config.
+
 init_per_testcase(_TestCase, Config) -> Config.
-end_per_testcase(_TestCase, _Config) -> ok.
 
 %%%-----------------------------------------------------------------------------
-%%% V1
+%% V1
 %%%-----------------------------------------------------------------------------
+v1_consumes_only_header(_Config) ->
+    Header = <<"PROXY TCP4 10.0.0.1 10.0.0.2 1000 2000\r\n">>,
+    Trailing = <<"GET / HTTP/1.1\r\nHost: x\r\n\r\n">>,
+    Data = <<Header/binary, Trailing/binary>>,
+    {ok, _Hdr, Consumed} = nhttp_proxy_protocol:parse(Data),
+    ?assertEqual(byte_size(Header), Consumed),
+    Rest = binary:part(Data, Consumed, byte_size(Data) - Consumed),
+    ?assertEqual(Trailing, Rest).
+
+v1_max_port(_Config) ->
+    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 65535 65535\r\n">>,
+    {ok, Header, _Consumed} = nhttp_proxy_protocol:parse(Data),
+    ?assertMatch(#{src_port := 65535, dst_port := 65535}, Header).
 
 v1_tcp4(_Config) ->
     Data = <<"PROXY TCP4 192.168.0.1 192.168.0.11 56324 443\r\n">>,
@@ -132,28 +149,23 @@ v1_unknown_with_garbage(_Config) ->
     ?assertEqual(byte_size(Data), Consumed),
     ?assertMatch(#{family := unspec}, Header).
 
-v1_consumes_only_header(_Config) ->
-    Header = <<"PROXY TCP4 10.0.0.1 10.0.0.2 1000 2000\r\n">>,
+v1_zero_port(_Config) ->
+    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 0 0\r\n">>,
+    {ok, Header, _Consumed} = nhttp_proxy_protocol:parse(Data),
+    ?assertMatch(#{src_port := 0, dst_port := 0}, Header).
+
+%%%-----------------------------------------------------------------------------
+%% V2
+%%%-----------------------------------------------------------------------------
+v2_consumes_only_header(_Config) ->
+    Addrs = <<1, 2, 3, 4, 5, 6, 7, 8, 1234:16/big, 5678:16/big>>,
+    Header = v2_packet(16#21, 16#11, Addrs),
     Trailing = <<"GET / HTTP/1.1\r\nHost: x\r\n\r\n">>,
     Data = <<Header/binary, Trailing/binary>>,
     {ok, _Hdr, Consumed} = nhttp_proxy_protocol:parse(Data),
     ?assertEqual(byte_size(Header), Consumed),
     Rest = binary:part(Data, Consumed, byte_size(Data) - Consumed),
     ?assertEqual(Trailing, Rest).
-
-v1_zero_port(_Config) ->
-    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 0 0\r\n">>,
-    {ok, Header, _Consumed} = nhttp_proxy_protocol:parse(Data),
-    ?assertMatch(#{src_port := 0, dst_port := 0}, Header).
-
-v1_max_port(_Config) ->
-    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 65535 65535\r\n">>,
-    {ok, Header, _Consumed} = nhttp_proxy_protocol:parse(Data),
-    ?assertMatch(#{src_port := 65535, dst_port := 65535}, Header).
-
-%%%-----------------------------------------------------------------------------
-%%% V2
-%%%-----------------------------------------------------------------------------
 
 v2_local(_Config) ->
     Data = <<(v2_sig())/binary, 16#20, 16#00, 0:16/big>>,
@@ -236,19 +248,16 @@ v2_with_tlvs(_Config) ->
         Header
     ).
 
-v2_consumes_only_header(_Config) ->
-    Addrs = <<1, 2, 3, 4, 5, 6, 7, 8, 1234:16/big, 5678:16/big>>,
-    Header = v2_packet(16#21, 16#11, Addrs),
-    Trailing = <<"GET / HTTP/1.1\r\nHost: x\r\n\r\n">>,
-    Data = <<Header/binary, Trailing/binary>>,
-    {ok, _Hdr, Consumed} = nhttp_proxy_protocol:parse(Data),
-    ?assertEqual(byte_size(Header), Consumed),
-    Rest = binary:part(Data, Consumed, byte_size(Data) - Consumed),
-    ?assertEqual(Trailing, Rest).
+%%%-----------------------------------------------------------------------------
+%% ACCEPTED VERSIONS
+%%%-----------------------------------------------------------------------------
+accept_both_handles_v1(_Config) ->
+    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\n">>,
+    {ok, #{version := v1}, _} = nhttp_proxy_protocol:parse(Data, #{version => both}).
 
-%%%-----------------------------------------------------------------------------
-%%% ACCEPTED VERSIONS
-%%%-----------------------------------------------------------------------------
+accept_both_handles_v2(_Config) ->
+    Data = v2_packet(16#20, 16#00, <<>>),
+    {ok, #{version := v2}, _} = nhttp_proxy_protocol:parse(Data, #{version => both}).
 
 accept_v1_only_rejects_v2(_Config) ->
     Data = v2_packet(16#20, 16#00, <<>>),
@@ -264,33 +273,19 @@ accept_v2_only_rejects_v1(_Config) ->
         nhttp_proxy_protocol:parse(Data, #{version => v2})
     ).
 
-accept_both_handles_v1(_Config) ->
-    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\n">>,
-    {ok, #{version := v1}, _} = nhttp_proxy_protocol:parse(Data, #{version => both}).
-
-accept_both_handles_v2(_Config) ->
-    Data = v2_packet(16#20, 16#00, <<>>),
-    {ok, #{version := v2}, _} = nhttp_proxy_protocol:parse(Data, #{version => both}).
-
 %%%-----------------------------------------------------------------------------
-%%% FRAMING (PARTIAL INPUTS)
+%% FRAMING (PARTIAL INPUTS)
 %%%-----------------------------------------------------------------------------
-
 empty_input_more(_Config) ->
     ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<>>)).
+
+partial_v1_body_more(_Config) ->
+    ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<"PROXY TCP4 1.2.3.4 5.6.7.8 1 2">>)).
 
 partial_v1_signature_more(_Config) ->
     ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<"P">>)),
     ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<"PROXY">>)),
     ?assertEqual({error, bad_signature}, nhttp_proxy_protocol:parse(<<"PROXX">>)).
-
-partial_v2_signature_more(_Config) ->
-    ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<13>>)),
-    ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<13, 10, 13, 10>>)),
-    ?assertEqual({error, bad_signature}, nhttp_proxy_protocol:parse(<<13, 10, 13, 10, 1>>)).
-
-partial_v1_body_more(_Config) ->
-    ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<"PROXY TCP4 1.2.3.4 5.6.7.8 1 2">>)).
 
 partial_v2_header_more(_Config) ->
     Sig = v2_sig(),
@@ -302,23 +297,16 @@ partial_v2_payload_more(_Config) ->
     Bin = <<Sig/binary, 16#21, 16#11, 12:16/big, 1, 2, 3, 4>>,
     ?assertMatch({more, _}, nhttp_proxy_protocol:parse(Bin)).
 
-%%%-----------------------------------------------------------------------------
-%%% MALFORMED
-%%%-----------------------------------------------------------------------------
+partial_v2_signature_more(_Config) ->
+    ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<13>>)),
+    ?assertMatch({more, _}, nhttp_proxy_protocol:parse(<<13, 10, 13, 10>>)),
+    ?assertEqual({error, bad_signature}, nhttp_proxy_protocol:parse(<<13, 10, 13, 10, 1>>)).
 
+%%%-----------------------------------------------------------------------------
+%% MALFORMED
+%%%-----------------------------------------------------------------------------
 unknown_signature(_Config) ->
     ?assertEqual({error, bad_signature}, nhttp_proxy_protocol:parse(<<"NOT A PROXY HEADER">>)).
-
-v1_oversized_line(_Config) ->
-    Pad = binary:copy(<<"X">>, 200),
-    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 1 2 ", Pad/binary, "\r\n">>,
-    ?assertEqual({error, bad_v1_too_long}, nhttp_proxy_protocol:parse(Data)).
-
-v1_bad_proto(_Config) ->
-    ?assertEqual(
-        {error, bad_v1_proto},
-        nhttp_proxy_protocol:parse(<<"PROXY UDP 1.2.3.4 5.6.7.8 1 2\r\n">>)
-    ).
 
 v1_bad_addr(_Config) ->
     ?assertEqual(
@@ -336,15 +324,22 @@ v1_bad_port(_Config) ->
         nhttp_proxy_protocol:parse(<<"PROXY TCP4 1.2.3.4 5.6.7.8 65536 2\r\n">>)
     ).
 
+v1_bad_proto(_Config) ->
+    ?assertEqual(
+        {error, bad_v1_proto},
+        nhttp_proxy_protocol:parse(<<"PROXY UDP 1.2.3.4 5.6.7.8 1 2\r\n">>)
+    ).
+
+v1_oversized_line(_Config) ->
+    Pad = binary:copy(<<"X">>, 200),
+    Data = <<"PROXY TCP4 1.2.3.4 5.6.7.8 1 2 ", Pad/binary, "\r\n">>,
+    ?assertEqual({error, bad_v1_too_long}, nhttp_proxy_protocol:parse(Data)).
+
 v1_v6_addr_in_tcp4(_Config) ->
     ?assertEqual(
         {error, bad_v1_addr},
         nhttp_proxy_protocol:parse(<<"PROXY TCP4 2001:db8::1 1.2.3.4 1 2\r\n">>)
     ).
-
-v2_bad_version(_Config) ->
-    Data = v2_packet(16#11, 16#00, <<>>),
-    ?assertEqual({error, bad_v2_version}, nhttp_proxy_protocol:parse(Data)).
 
 v2_bad_command(_Config) ->
     Data = v2_packet(16#2F, 16#00, <<>>),
@@ -358,14 +353,18 @@ v2_bad_transport(_Config) ->
     Data = v2_packet(16#21, 16#0F, <<>>),
     ?assertEqual({error, bad_v2_transport}, nhttp_proxy_protocol:parse(Data)).
 
-v2_truncated_inet_payload(_Config) ->
-    Payload = <<1, 2, 3, 4, 5, 6, 7, 8>>,
-    Data = v2_packet(16#21, 16#11, Payload),
-    ?assertEqual({error, bad_v2_payload}, nhttp_proxy_protocol:parse(Data)).
+v2_bad_version(_Config) ->
+    Data = v2_packet(16#11, 16#00, <<>>),
+    ?assertEqual({error, bad_v2_version}, nhttp_proxy_protocol:parse(Data)).
 
 v2_truncated_inet6_payload(_Config) ->
     Payload = <<0:16/unit:8>>,
     Data = v2_packet(16#21, 16#21, Payload),
+    ?assertEqual({error, bad_v2_payload}, nhttp_proxy_protocol:parse(Data)).
+
+v2_truncated_inet_payload(_Config) ->
+    Payload = <<1, 2, 3, 4, 5, 6, 7, 8>>,
+    Data = v2_packet(16#21, 16#11, Payload),
     ?assertEqual({error, bad_v2_payload}, nhttp_proxy_protocol:parse(Data)).
 
 v2_truncated_tlv(_Config) ->
@@ -375,13 +374,12 @@ v2_truncated_tlv(_Config) ->
     ?assertEqual({error, bad_v2_payload}, nhttp_proxy_protocol:parse(Data)).
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
-v2_sig() ->
-    <<13, 10, 13, 10, 0, 13, 10, "QUIT", 10>>.
-
 v2_packet(VerCmd, FamProto, Payload) ->
     Sig = v2_sig(),
     Len = byte_size(Payload),
     <<Sig/binary, VerCmd:8, FamProto:8, Len:16/big, Payload/binary>>.
+
+v2_sig() ->
+    <<13, 10, 13, 10, 0, 13, 10, "QUIT", 10>>.

@@ -34,9 +34,8 @@ manual benchmarking.
 -define(CHUNK, 16384).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         both_strategies_reassemble_identical_body,
@@ -48,9 +47,8 @@ all() ->
     ].
 
 %%%-----------------------------------------------------------------------------
-%%% CORRECTNESS GUARD
+%% CORRECTNESS GUARD
 %%%-----------------------------------------------------------------------------
-
 both_strategies_reassemble_identical_body(_Config) ->
     {_Head, Body, Raw} = build_response(?BODY_SIZE),
     Fragments = fragment(Raw, ?CHUNK),
@@ -60,12 +58,9 @@ both_strategies_reassemble_identical_body(_Config) ->
     ?assertEqual(Body, NewBody).
 
 %%%-----------------------------------------------------------------------------
-%%% STREAMING IS LINEAR
+%% STREAMING IS LINEAR
 %%%-----------------------------------------------------------------------------
-
 streaming_copies_are_linear_in_fragments(_Config) ->
-    %% Same body, 16x more fragments. Linear work stays ~flat (only the
-    %% one-shot O(N) join contributes); quadratic work would grow ~16x.
     Few = byte_size_copied(run_streaming(fragment_n(?BODY_SIZE, 64))),
     Many = byte_size_copied(run_streaming(fragment_n(?BODY_SIZE, 1024))),
     ?assert(Few > 0),
@@ -81,15 +76,11 @@ streaming_does_one_header_parse(_Config) ->
     ?assertEqual(1, Parses).
 
 %%%-----------------------------------------------------------------------------
-%%% WHOLE-BUFFER IS QUADRATIC (documents the regression that was fixed)
+%% WHOLE-BUFFER IS QUADRATIC (DOCUMENTS THE REGRESSION THAT WAS FIXED)
 %%%-----------------------------------------------------------------------------
-
 whole_buffer_copies_are_superlinear_in_fragments(_Config) ->
     Few = byte_size_copied(run_whole_buffer(fragment_n(?BODY_SIZE, 64))),
     Many = byte_size_copied(run_whole_buffer(fragment_n(?BODY_SIZE, 1024))),
-    %% 16x the fragments must cost far more than 2x (it is ~16x); guard well
-    %% clear of the linear regime so this only fires if the quadratic concat
-    %% is reintroduced into this reference strategy.
     ?assert(
         Many >= Few * 8,
         lists:flatten(
@@ -108,9 +99,8 @@ whole_buffer_reparses_headers_per_fragment(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% STREAMING WINS
+%% STREAMING WINS
 %%%-----------------------------------------------------------------------------
-
 streaming_beats_whole_buffer_at_scale(_Config) ->
     Fragments = fragment_n(?BODY_SIZE, 1024),
     Old = byte_size_copied(run_whole_buffer(Fragments)),
@@ -123,9 +113,8 @@ streaming_beats_whole_buffer_at_scale(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% MICROBENCHMARK (manual: ct:run or nhttp_h1_receive_perf_SUITE:report/1)
+%% MICROBENCHMARK (MANUAL: CT:RUN OR NHTTP_H1_RECEIVE_PERF_SUITE:REPORT/1)
 %%%-----------------------------------------------------------------------------
-
 -doc """
 Print a wall-clock and bytes-copied table comparing both strategies for a
 fixed `BodySize` across a range of fragment counts. Run from a shell:
@@ -154,30 +143,22 @@ report(BodySize) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% RECEIVE STRATEGIES (faithful models of the conn receive loop)
+%% RECEIVE STRATEGIES (FAITHFUL MODELS OF THE CONN RECEIVE LOOP)
 %%%-----------------------------------------------------------------------------
+apply_chunks([], Acc) ->
+    {cont, Acc};
+apply_chunks([{data, Bin} | Rest], Acc) ->
+    apply_chunks(Rest, [Bin | Acc]);
+apply_chunks([{fin, _Trailers} | _], Acc) ->
+    {fin, Acc}.
 
--doc "Old strategy: re-concatenate the whole buffer and re-parse on every fragment.".
--spec run_whole_buffer([binary()]) ->
-    #{
-        body := binary(), bytes_copied := non_neg_integer(), header_parses := non_neg_integer()
-    }.
-run_whole_buffer(Fragments) ->
-    whole_buffer(Fragments, <<>>, 0, 0).
-
-whole_buffer([Frag | Rest], Buffer, Copied, Parses) ->
-    Combined = combine(Buffer, Frag),
-    Copied1 = Copied + combine_cost(Buffer, Frag),
-    case nhttp_h1:parse_response(Combined, #{}) of
-        {ok, Resp, _Consumed} ->
-            #{
-                body => maps:get(body, Resp),
-                bytes_copied => Copied1,
-                header_parses => Parses + 1
-            };
-        {more, _} ->
-            whole_buffer(Rest, Combined, Copied1, Parses + 1)
-    end.
+next_body([Frag | Rest], Leftover, Stream, Acc, Copied) ->
+    Combined = combine(Leftover, Frag),
+    Copied1 = Copied + combine_cost(Leftover, Frag),
+    stream_body(Rest, Combined, Stream, Acc, Copied1);
+next_body([], _Leftover, _Stream, Acc, Copied) ->
+    Body = iolist_to_binary(lists:reverse(Acc)),
+    #{body => Body, bytes_copied => Copied + byte_size(Body), header_parses => 1}.
 
 -doc "New strategy: parse the head once, stream the body, join once.".
 -spec run_streaming([binary()]) ->
@@ -193,16 +174,13 @@ run_streaming([Frag0 | Rest]) ->
             stream_head(Rest, Frag0, combine_cost(<<>>, Frag0))
     end.
 
-stream_head([Frag | Rest], Buffer, Copied) ->
-    Combined = combine(Buffer, Frag),
-    Copied1 = Copied + combine_cost(Buffer, Frag),
-    case nhttp_h1:parse_response_head(Combined, #{}) of
-        {ok, Status, _Reason, _Version, Headers, BodyRest} ->
-            Stream = nhttp_h1:body_stream_from_response(get, Status, Headers),
-            stream_body(Rest, BodyRest, Stream, [], Copied1);
-        {more, _} ->
-            stream_head(Rest, Combined, Copied1)
-    end.
+-doc "Old strategy: re-concatenate the whole buffer and re-parse on every fragment.".
+-spec run_whole_buffer([binary()]) ->
+    #{
+        body := binary(), bytes_copied := non_neg_integer(), header_parses := non_neg_integer()
+    }.
+run_whole_buffer(Fragments) ->
+    whole_buffer(Fragments, <<>>, 0, 0).
 
 stream_body(Fragments, Buffer, Stream, Acc, Copied) ->
     case nhttp_h1:parse_response_body(Buffer, Stream) of
@@ -223,42 +201,34 @@ stream_body(Fragments, Buffer, Stream, Acc, Copied) ->
             next_body(Fragments, Buffer, NewStream, Acc, Copied)
     end.
 
-next_body([Frag | Rest], Leftover, Stream, Acc, Copied) ->
-    Combined = combine(Leftover, Frag),
-    Copied1 = Copied + combine_cost(Leftover, Frag),
-    stream_body(Rest, Combined, Stream, Acc, Copied1);
-next_body([], _Leftover, _Stream, Acc, Copied) ->
-    Body = iolist_to_binary(lists:reverse(Acc)),
-    #{body => Body, bytes_copied => Copied + byte_size(Body), header_parses => 1}.
+stream_head([Frag | Rest], Buffer, Copied) ->
+    Combined = combine(Buffer, Frag),
+    Copied1 = Copied + combine_cost(Buffer, Frag),
+    case nhttp_h1:parse_response_head(Combined, #{}) of
+        {ok, Status, _Reason, _Version, Headers, BodyRest} ->
+            Stream = nhttp_h1:body_stream_from_response(get, Status, Headers),
+            stream_body(Rest, BodyRest, Stream, [], Copied1);
+        {more, _} ->
+            stream_head(Rest, Combined, Copied1)
+    end.
 
-apply_chunks([], Acc) ->
-    {cont, Acc};
-apply_chunks([{data, Bin} | Rest], Acc) ->
-    apply_chunks(Rest, [Bin | Acc]);
-apply_chunks([{fin, _Trailers} | _], Acc) ->
-    {fin, Acc}.
+whole_buffer([Frag | Rest], Buffer, Copied, Parses) ->
+    Combined = combine(Buffer, Frag),
+    Copied1 = Copied + combine_cost(Buffer, Frag),
+    case nhttp_h1:parse_response(Combined, #{}) of
+        {ok, Resp, _Consumed} ->
+            #{
+                body => maps:get(body, Resp),
+                bytes_copied => Copied1,
+                header_parses => Parses + 1
+            };
+        {more, _} ->
+            whole_buffer(Rest, Combined, Copied1, Parses + 1)
+    end.
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
--spec byte_size_copied(#{bytes_copied := non_neg_integer(), _ => _}) -> non_neg_integer().
-byte_size_copied(#{bytes_copied := Copied}) ->
-    Copied.
-
--doc "Bytes physically copied by `combine_buffer/2`: the empty-buffer fast path copies nothing.".
--spec combine_cost(binary(), binary()) -> non_neg_integer().
-combine_cost(<<>>, _Bytes) ->
-    0;
-combine_cost(Buffer, Bytes) ->
-    byte_size(Buffer) + byte_size(Bytes).
-
--spec combine(binary(), binary()) -> binary().
-combine(<<>>, Bytes) ->
-    Bytes;
-combine(Buffer, Bytes) ->
-    <<Buffer/binary, Bytes/binary>>.
-
 -spec build_response(non_neg_integer()) -> {binary(), binary(), binary()}.
 build_response(BodySize) ->
     Body = binary:copy(<<"x">>, BodySize),
@@ -268,6 +238,23 @@ build_response(BodySize) ->
             "content-type: application/octet-stream\r\n", "content-length: ", CL/binary, "\r\n",
             "\r\n">>,
     {Head, Body, <<Head/binary, Body/binary>>}.
+
+-spec byte_size_copied(#{bytes_copied := non_neg_integer(), _ => _}) -> non_neg_integer().
+byte_size_copied(#{bytes_copied := Copied}) ->
+    Copied.
+
+-spec combine(binary(), binary()) -> binary().
+combine(<<>>, Bytes) ->
+    Bytes;
+combine(Buffer, Bytes) ->
+    <<Buffer/binary, Bytes/binary>>.
+
+-doc "Bytes physically copied by `combine_buffer/2`: the empty-buffer fast path copies nothing.".
+-spec combine_cost(binary(), binary()) -> non_neg_integer().
+combine_cost(<<>>, _Bytes) ->
+    0;
+combine_cost(Buffer, Bytes) ->
+    byte_size(Buffer) + byte_size(Bytes).
 
 -doc "Split a raw response into fragments of at most `ChunkSize` bytes.".
 -spec fragment(binary(), pos_integer()) -> [binary()].

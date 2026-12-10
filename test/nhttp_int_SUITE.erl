@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, encoding},
@@ -19,6 +18,15 @@ all() ->
         {group, roundtrip},
         {group, error_handling}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -46,42 +54,32 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% ENCODING TESTS
+%% ENCODING TESTS
 %%%-----------------------------------------------------------------------------
-
-encode_5bit_small(_Config) ->
+encode_5bit_boundary(_Config) ->
     Prefix = 2#010,
-    Result = nhttp_int:enc5(10, Prefix),
-    ?assertEqual(<<Prefix:3, 10:5>>, Result).
+    Result = nhttp_int:enc5(31, Prefix),
+    ?assertEqual(<<Prefix:3, 31:5, 0>>, Result).
 
 encode_5bit_large(_Config) ->
     Prefix = 2#010,
     Result = nhttp_int:enc5(1337, Prefix),
     ?assertEqual(<<Prefix:3, 31:5, 154, 10>>, Result).
 
-encode_5bit_boundary(_Config) ->
+encode_5bit_small(_Config) ->
     Prefix = 2#010,
-    Result = nhttp_int:enc5(31, Prefix),
-    ?assertEqual(<<Prefix:3, 31:5, 0>>, Result).
+    Result = nhttp_int:enc5(10, Prefix),
+    ?assertEqual(<<Prefix:3, 10:5>>, Result).
 
 encode_all_prefix_sizes(_Config) ->
     ?assertEqual(<<2#10101:5, 5:3>>, nhttp_int:enc3(5, 2#10101)),
@@ -100,14 +98,13 @@ encode_zero(_Config) ->
     ?assertEqual(<<0>>, nhttp_int:enc8(0)).
 
 %%%-----------------------------------------------------------------------------
-%%% DECODING TESTS
+%% DECODING TESTS
 %%%-----------------------------------------------------------------------------
+decode_5bit_large(_Config) ->
+    ?assertEqual({ok, 1337, <<>>}, nhttp_int:dec5(<<31:5, 154, 10>>)).
 
 decode_5bit_small(_Config) ->
     ?assertEqual({ok, 10, <<>>}, nhttp_int:dec5(<<10:5>>)).
-
-decode_5bit_large(_Config) ->
-    ?assertEqual({ok, 1337, <<>>}, nhttp_int:dec5(<<31:5, 154, 10>>)).
 
 decode_all_prefix_sizes(_Config) ->
     ?assertEqual({ok, 5, <<>>}, nhttp_int:dec3(<<5:3>>)),
@@ -123,9 +120,8 @@ decode_with_extra_bits(_Config) ->
     ?assertEqual({ok, 42, <<16#CD>>}, nhttp_int:dec8(<<42, 16#CD>>)).
 
 %%%-----------------------------------------------------------------------------
-%%% ROUNDTRIP TESTS
+%% ROUNDTRIP TESTS
 %%%-----------------------------------------------------------------------------
-
 roundtrip_all_prefix_sizes(_Config) ->
     lists:foreach(fun roundtrip_3/1, [0, 1, 6, 7, 8, 100, 1000, 65535]),
     lists:foreach(fun roundtrip_4/1, [0, 1, 14, 15, 16, 100, 1000, 65535]),
@@ -140,9 +136,8 @@ roundtrip_large_values(_Config) ->
     lists:foreach(fun roundtrip_8/1, Values).
 
 %%%-----------------------------------------------------------------------------
-%%% ERROR HANDLING TESTS
+%% ERROR HANDLING TESTS
 %%%-----------------------------------------------------------------------------
-
 decode_incomplete_empty(_Config) ->
     ?assertEqual({error, incomplete}, nhttp_int:dec3(<<>>)),
     ?assertEqual({error, incomplete}, nhttp_int:dec4(<<>>)),
@@ -168,9 +163,8 @@ decode_overflow(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
 roundtrip_3(Value) ->
     Prefix = 2#10101,
     Bin = nhttp_int:enc3(Value, Prefix),

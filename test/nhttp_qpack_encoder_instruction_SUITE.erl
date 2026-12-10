@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, set_capacity},
@@ -21,6 +20,15 @@ all() ->
         {group, error_handling},
         {group, multiple_instructions}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -55,37 +63,18 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% SET CAPACITY TESTS
+%% SET CAPACITY TESTS
 %%%-----------------------------------------------------------------------------
-
-set_capacity_small(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_encoder_instruction:encode_set_capacity(0)
-    ),
-    ?assertEqual(
-        {ok, {set_capacity, 0}, <<>>},
-        nhttp_qpack_encoder_instruction:decode(Encoded)
-    ).
-
 set_capacity_large(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_encoder_instruction:encode_set_capacity(4096)
@@ -110,21 +99,18 @@ set_capacity_roundtrip(_Config) ->
         Values
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% INSERT NAME REF TESTS
-%%%-----------------------------------------------------------------------------
-
-insert_name_ref_static(_Config) ->
+set_capacity_small(_Config) ->
     Encoded = iolist_to_binary(
-        nhttp_qpack_encoder_instruction:encode_insert_name_ref(
-            static, 17, <<"GET">>, false
-        )
+        nhttp_qpack_encoder_instruction:encode_set_capacity(0)
     ),
     ?assertEqual(
-        {ok, {insert_name_ref, static, 17, <<"GET">>}, <<>>},
+        {ok, {set_capacity, 0}, <<>>},
         nhttp_qpack_encoder_instruction:decode(Encoded)
     ).
 
+%%%-----------------------------------------------------------------------------
+%% INSERT NAME REF TESTS
+%%%-----------------------------------------------------------------------------
 insert_name_ref_dynamic(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_encoder_instruction:encode_insert_name_ref(
@@ -170,9 +156,32 @@ insert_name_ref_roundtrip(_Config) ->
         Cases
     ).
 
+insert_name_ref_static(_Config) ->
+    Encoded = iolist_to_binary(
+        nhttp_qpack_encoder_instruction:encode_insert_name_ref(
+            static, 17, <<"GET">>, false
+        )
+    ),
+    ?assertEqual(
+        {ok, {insert_name_ref, static, 17, <<"GET">>}, <<>>},
+        nhttp_qpack_encoder_instruction:decode(Encoded)
+    ).
+
 %%%-----------------------------------------------------------------------------
-%%% INSERT LITERAL NAME TESTS
+%% INSERT LITERAL NAME TESTS
 %%%-----------------------------------------------------------------------------
+insert_literal_name_huffman(_Config) ->
+    Name = <<"x-custom-header">>,
+    Value = <<"custom-value">>,
+    Encoded = iolist_to_binary(
+        nhttp_qpack_encoder_instruction:encode_insert_literal_name(
+            Name, Value, true
+        )
+    ),
+    {ok, {insert_literal_name, DecName, DecValue}, <<>>} =
+        nhttp_qpack_encoder_instruction:decode(Encoded),
+    ?assertEqual(Name, DecName),
+    ?assertEqual(Value, DecValue).
 
 insert_literal_name_plain(_Config) ->
     Name = <<"x-custom-header">>,
@@ -186,19 +195,6 @@ insert_literal_name_plain(_Config) ->
         {ok, {insert_literal_name, Name, Value}, <<>>},
         nhttp_qpack_encoder_instruction:decode(Encoded)
     ).
-
-insert_literal_name_huffman(_Config) ->
-    Name = <<"x-custom-header">>,
-    Value = <<"custom-value">>,
-    Encoded = iolist_to_binary(
-        nhttp_qpack_encoder_instruction:encode_insert_literal_name(
-            Name, Value, true
-        )
-    ),
-    {ok, {insert_literal_name, DecName, DecValue}, <<>>} =
-        nhttp_qpack_encoder_instruction:decode(Encoded),
-    ?assertEqual(Name, DecName),
-    ?assertEqual(Value, DecValue).
 
 insert_literal_name_roundtrip(_Config) ->
     Cases = [
@@ -224,18 +220,8 @@ insert_literal_name_roundtrip(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% DUPLICATE TESTS
+%% DUPLICATE TESTS
 %%%-----------------------------------------------------------------------------
-
-duplicate_small(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_encoder_instruction:encode_duplicate(0)
-    ),
-    ?assertEqual(
-        {ok, {duplicate, 0}, <<>>},
-        nhttp_qpack_encoder_instruction:decode(Encoded)
-    ).
-
 duplicate_large(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_encoder_instruction:encode_duplicate(100)
@@ -260,21 +246,22 @@ duplicate_roundtrip(_Config) ->
         Indices
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% ERROR HANDLING TESTS
-%%%-----------------------------------------------------------------------------
+duplicate_small(_Config) ->
+    Encoded = iolist_to_binary(
+        nhttp_qpack_encoder_instruction:encode_duplicate(0)
+    ),
+    ?assertEqual(
+        {ok, {duplicate, 0}, <<>>},
+        nhttp_qpack_encoder_instruction:decode(Encoded)
+    ).
 
+%%%-----------------------------------------------------------------------------
+%% ERROR HANDLING TESTS
+%%%-----------------------------------------------------------------------------
 decode_empty(_Config) ->
     ?assertEqual(
         {error, incomplete},
         nhttp_qpack_encoder_instruction:decode(<<>>)
-    ).
-
-decode_truncated_set_capacity(_Config) ->
-    Truncated = <<2#00111111:8>>,
-    ?assertEqual(
-        {error, incomplete},
-        nhttp_qpack_encoder_instruction:decode(Truncated)
     ).
 
 decode_truncated_name_ref(_Config) ->
@@ -289,10 +276,16 @@ decode_truncated_name_ref(_Config) ->
         nhttp_qpack_encoder_instruction:decode(Truncated)
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% MULTIPLE INSTRUCTIONS TESTS
-%%%-----------------------------------------------------------------------------
+decode_truncated_set_capacity(_Config) ->
+    Truncated = <<2#00111111:8>>,
+    ?assertEqual(
+        {error, incomplete},
+        nhttp_qpack_encoder_instruction:decode(Truncated)
+    ).
 
+%%%-----------------------------------------------------------------------------
+%% MULTIPLE INSTRUCTIONS TESTS
+%%%-----------------------------------------------------------------------------
 decode_multiple(_Config) ->
     I1 = iolist_to_binary(
         nhttp_qpack_encoder_instruction:encode_set_capacity(4096)
