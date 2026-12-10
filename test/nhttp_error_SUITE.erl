@@ -7,66 +7,60 @@
 -include_lib("stdlib/include/assert.hrl").
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 -export([
     all/0,
+    end_per_suite/1,
     groups/0,
-    init_per_suite/1,
-    end_per_suite/1
+    init_per_suite/1
 ]).
 
 %%%-----------------------------------------------------------------------------
-%%% TEST CASES
+%% TEST CASES
 %%%-----------------------------------------------------------------------------
-
 -export([
-    connection_constructors_test/1,
-    request_constructors_test/1,
-    http2_constructors_test/1,
-    pool_constructors_test/1,
-    file_upload_constructors_test/1,
-    stream_constructors_test/1,
-    server_constructors_test/1,
-
-    normalize_posix_errors_test/1,
-    normalize_tls_errors_test/1,
-    normalize_http2_errors_test/1,
-    normalize_pool_errors_test/1,
-    normalize_legacy_3tuple_test/1,
-    normalize_idempotent_test/1,
-    normalize_unknown_passthrough_test/1,
-    normalize_request_errors_test/1,
-    normalize_server_errors_test/1,
-    normalize_additional_server_errors_test/1,
-
-    is_retryable_connection_test/1,
-    is_retryable_request_test/1,
-    is_retryable_http2_test/1,
-    is_retryable_pool_test/1,
-    is_retryable_raw_errors_test/1,
-    is_transient_test/1,
-    is_retryable_server_test/1,
-    is_retryable_normalize_branch_test/1,
-    is_transient_normalize_branch_test/1,
-
     category_extraction_test/1,
+    connection_constructors_test/1,
+    file_upload_constructors_test/1,
+    format_additional_request_test/1,
+    format_additional_server_test/1,
     format_connection_test/1,
-    format_request_test/1,
+    format_fallback_test/1,
     format_http2_test/1,
     format_pool_test/1,
-    format_fallback_test/1,
+    format_request_test/1,
     format_server_test/1,
-    format_additional_server_test/1,
-    format_additional_request_test/1,
-    format_unknown_category_test/1
+    format_unknown_category_test/1,
+    http2_constructors_test/1,
+    is_retryable_connection_test/1,
+    is_retryable_http2_test/1,
+    is_retryable_normalize_branch_test/1,
+    is_retryable_pool_test/1,
+    is_retryable_raw_errors_test/1,
+    is_retryable_request_test/1,
+    is_retryable_server_test/1,
+    is_transient_normalize_branch_test/1,
+    is_transient_test/1,
+    normalize_additional_server_errors_test/1,
+    normalize_http2_errors_test/1,
+    normalize_idempotent_test/1,
+    normalize_legacy_3tuple_test/1,
+    normalize_pool_errors_test/1,
+    normalize_posix_errors_test/1,
+    normalize_request_errors_test/1,
+    normalize_server_errors_test/1,
+    normalize_tls_errors_test/1,
+    normalize_unknown_passthrough_test/1,
+    pool_constructors_test/1,
+    request_constructors_test/1,
+    server_constructors_test/1,
+    stream_constructors_test/1
 ]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS IMPLEMENTATION
+%% CT CALLBACKS IMPLEMENTATION
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, constructors},
@@ -74,6 +68,9 @@ all() ->
         {group, classification},
         {group, utilities}
     ].
+
+end_per_suite(_Config) ->
+    ok.
 
 groups() ->
     [
@@ -126,13 +123,9 @@ groups() ->
 init_per_suite(Config) ->
     Config.
 
-end_per_suite(_Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% CONSTRUCTOR TESTS
+%% CONSTRUCTOR TESTS
 %%%-----------------------------------------------------------------------------
-
 connection_constructors_test(_Config) ->
     ?assertEqual(
         {error, {connection, #{type => connect_timeout}}},
@@ -166,57 +159,21 @@ connection_constructors_test(_Config) ->
 
     ok.
 
-request_constructors_test(_Config) ->
-    ?assertEqual(
-        {error, {request, #{type => request_timeout}}},
-        nhttp_error:request_timeout()
-    ),
+file_upload_constructors_test(_Config) ->
+    {error, {request, Map1}} = nhttp_error:file_error(read, enoent),
+    ?assertEqual(file_error, maps:get(type, Map1)),
+    ?assertEqual(read, maps:get(operation, Map1)),
+    ?assertEqual(enoent, maps:get(reason, Map1)),
 
-    {error, {request, Map1}} = nhttp_error:request_timeout(30000),
-    ?assertEqual(request_timeout, maps:get(type, Map1)),
-    ?assertEqual(30000, maps:get(value, Map1)),
+    {error, {request, Map2}} = nhttp_error:file_error(open, "/tmp/test.txt", eacces),
+    ?assertEqual(file_error, maps:get(type, Map2)),
+    ?assertEqual(open, maps:get(operation, Map2)),
+    ?assertEqual("/tmp/test.txt", maps:get(path, Map2)),
+    ?assertEqual(eacces, maps:get(reason, Map2)),
 
-    {error, {request, Map2}} = nhttp_error:body_timeout(10000),
-    ?assertEqual(body_timeout, maps:get(type, Map2)),
-    ?assertEqual(10000, maps:get(value, Map2)),
-
-    {error, {request, Map3}} = nhttp_error:send_error(epipe),
-    ?assertEqual(send_error, maps:get(type, Map3)),
-    ?assertEqual(epipe, maps:get(posix, Map3)),
-
-    {error, {request, Map4}} = nhttp_error:recv_error(econnreset),
-    ?assertEqual(recv_error, maps:get(type, Map4)),
-    ?assertEqual(econnreset, maps:get(posix, Map4)),
-
-    ?assertEqual(
-        {error, {request, #{type => connection_closed}}},
-        nhttp_error:connection_closed()
-    ),
-
-    {error, {request, Map5}} = nhttp_error:connection_closed(unexpected),
-    ?assertEqual(connection_closed, maps:get(type, Map5)),
-    ?assertEqual(unexpected, maps:get(tag, Map5)),
-
-    {error, {request, Map6}} = nhttp_error:connection_closed(retryable),
-    ?assertEqual(retryable, maps:get(tag, Map6)),
-
-    {error, {request, MalformedMap}} = nhttp_error:malformed_response(status_line, <<>>),
-    ?assertEqual(malformed_response, maps:get(type, MalformedMap)),
-    ?assertEqual(status_line, maps:get(parse_error, MalformedMap)),
-    ?assertEqual(<<>>, maps:get(data, MalformedMap)),
-
-    {error, {request, TooLargeMap}} = nhttp_error:response_too_large(1000000, 100000),
-    ?assertEqual(response_too_large, maps:get(type, TooLargeMap)),
-    ?assertEqual(1000000, maps:get(size, TooLargeMap)),
-    ?assertEqual(100000, maps:get(max_size, TooLargeMap)),
-
-    {error, {request, Map7}} = nhttp_error:max_redirects(10),
-    ?assertEqual(max_redirects_exceeded, maps:get(type, Map7)),
-    ?assertEqual(10, maps:get(count, Map7)),
-
-    {error, {request, Map8}} = nhttp_error:redirect_loop(<<"https://example.com">>),
-    ?assertEqual(redirect_loop, maps:get(type, Map8)),
-    ?assertEqual(<<"https://example.com">>, maps:get(url, Map8)),
+    {error, {request, Map3}} = nhttp_error:upload_error(invalid_stream_body),
+    ?assertEqual(upload_error, maps:get(type, Map3)),
+    ?assertEqual(invalid_stream_body, maps:get(reason, Map3)),
 
     ok.
 
@@ -307,21 +264,57 @@ pool_constructors_test(_Config) ->
 
     ok.
 
-file_upload_constructors_test(_Config) ->
-    {error, {request, Map1}} = nhttp_error:file_error(read, enoent),
-    ?assertEqual(file_error, maps:get(type, Map1)),
-    ?assertEqual(read, maps:get(operation, Map1)),
-    ?assertEqual(enoent, maps:get(reason, Map1)),
+request_constructors_test(_Config) ->
+    ?assertEqual(
+        {error, {request, #{type => request_timeout}}},
+        nhttp_error:request_timeout()
+    ),
 
-    {error, {request, Map2}} = nhttp_error:file_error(open, "/tmp/test.txt", eacces),
-    ?assertEqual(file_error, maps:get(type, Map2)),
-    ?assertEqual(open, maps:get(operation, Map2)),
-    ?assertEqual("/tmp/test.txt", maps:get(path, Map2)),
-    ?assertEqual(eacces, maps:get(reason, Map2)),
+    {error, {request, Map1}} = nhttp_error:request_timeout(30000),
+    ?assertEqual(request_timeout, maps:get(type, Map1)),
+    ?assertEqual(30000, maps:get(value, Map1)),
 
-    {error, {request, Map3}} = nhttp_error:upload_error(invalid_stream_body),
-    ?assertEqual(upload_error, maps:get(type, Map3)),
-    ?assertEqual(invalid_stream_body, maps:get(reason, Map3)),
+    {error, {request, Map2}} = nhttp_error:body_timeout(10000),
+    ?assertEqual(body_timeout, maps:get(type, Map2)),
+    ?assertEqual(10000, maps:get(value, Map2)),
+
+    {error, {request, Map3}} = nhttp_error:send_error(epipe),
+    ?assertEqual(send_error, maps:get(type, Map3)),
+    ?assertEqual(epipe, maps:get(posix, Map3)),
+
+    {error, {request, Map4}} = nhttp_error:recv_error(econnreset),
+    ?assertEqual(recv_error, maps:get(type, Map4)),
+    ?assertEqual(econnreset, maps:get(posix, Map4)),
+
+    ?assertEqual(
+        {error, {request, #{type => connection_closed}}},
+        nhttp_error:connection_closed()
+    ),
+
+    {error, {request, Map5}} = nhttp_error:connection_closed(unexpected),
+    ?assertEqual(connection_closed, maps:get(type, Map5)),
+    ?assertEqual(unexpected, maps:get(tag, Map5)),
+
+    {error, {request, Map6}} = nhttp_error:connection_closed(retryable),
+    ?assertEqual(retryable, maps:get(tag, Map6)),
+
+    {error, {request, MalformedMap}} = nhttp_error:malformed_response(status_line, <<>>),
+    ?assertEqual(malformed_response, maps:get(type, MalformedMap)),
+    ?assertEqual(status_line, maps:get(parse_error, MalformedMap)),
+    ?assertEqual(<<>>, maps:get(data, MalformedMap)),
+
+    {error, {request, TooLargeMap}} = nhttp_error:response_too_large(1000000, 100000),
+    ?assertEqual(response_too_large, maps:get(type, TooLargeMap)),
+    ?assertEqual(1000000, maps:get(size, TooLargeMap)),
+    ?assertEqual(100000, maps:get(max_size, TooLargeMap)),
+
+    {error, {request, Map7}} = nhttp_error:max_redirects(10),
+    ?assertEqual(max_redirects_exceeded, maps:get(type, Map7)),
+    ?assertEqual(10, maps:get(count, Map7)),
+
+    {error, {request, Map8}} = nhttp_error:redirect_loop(<<"https://example.com">>),
+    ?assertEqual(redirect_loop, maps:get(type, Map8)),
+    ?assertEqual(<<"https://example.com">>, maps:get(url, Map8)),
 
     ok.
 
@@ -338,92 +331,8 @@ stream_constructors_test(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% NORMALIZATION TESTS
+%% NORMALIZATION TESTS
 %%%-----------------------------------------------------------------------------
-
-normalize_posix_errors_test(_Config) ->
-    ?assertMatch(
-        {error, {connection, #{type := connect_refused, posix := econnrefused}}},
-        nhttp_error:normalize({error, econnrefused})
-    ),
-    ?assertMatch(
-        {error, {connection, #{type := connect_refused, posix := econnrefused}}},
-        nhttp_error:normalize({error, {connect_error, econnrefused}})
-    ),
-
-    ?assertEqual(
-        {error, {connection, #{type => connect_timeout}}},
-        nhttp_error:normalize({error, etimedout})
-    ),
-    ?assertEqual(
-        {error, {connection, #{type => connect_timeout}}},
-        nhttp_error:normalize({error, timeout})
-    ),
-    ?assertEqual(
-        {error, {connection, #{type => connect_timeout}}},
-        nhttp_error:normalize({error, connect_timeout})
-    ),
-    ?assertEqual(
-        {error, {connection, #{type => connect_timeout}}},
-        nhttp_error:normalize({error, {connect_timeout, 5000}})
-    ),
-
-    ?assertMatch(
-        {error, {connection, #{type := connect_failed, posix := enetunreach}}},
-        nhttp_error:normalize({error, enetunreach})
-    ),
-    ?assertMatch(
-        {error, {connection, #{type := connect_failed, posix := ehostunreach}}},
-        nhttp_error:normalize({error, ehostunreach})
-    ),
-    ?assertMatch(
-        {error, {connection, #{type := connect_failed, posix := eaddrnotavail}}},
-        nhttp_error:normalize({error, eaddrnotavail})
-    ),
-
-    ?assertMatch(
-        {error, {connection, #{type := connect_failed, posix := eaddrinuse}}},
-        nhttp_error:normalize({error, {connect_error, eaddrinuse}})
-    ),
-
-    ?assertMatch(
-        {error, {request, #{type := recv_error, posix := econnreset}}},
-        nhttp_error:normalize({error, econnreset})
-    ),
-    ?assertMatch(
-        {error, {request, #{type := send_error, posix := epipe}}},
-        nhttp_error:normalize({error, epipe})
-    ),
-
-    ok.
-
-normalize_tls_errors_test(_Config) ->
-    ?assertMatch(
-        {error, {connection, #{type := tls_error, reason := certificate_expired}}},
-        nhttp_error:normalize({error, {tls_error, certificate_expired}})
-    ),
-
-    ?assertMatch(
-        {error, {connection, #{type := tls_error, reason := handshake_failure}}},
-        nhttp_error:normalize({error, {ssl, handshake_failure}})
-    ),
-
-    ?assertMatch(
-        {error, {connection, #{type := tls_error, reason := {tls_alert, bad_certificate}}}},
-        nhttp_error:normalize({error, {tls_alert, bad_certificate}})
-    ),
-
-    ?assertMatch(
-        {error, {connection, #{type := alpn_error, reason := h2_not_supported}}},
-        nhttp_error:normalize({error, {alpn_error, h2_not_supported}})
-    ),
-    ?assertMatch(
-        {error, {connection, #{type := alpn_error, reason := no_protocol}}},
-        nhttp_error:normalize({error, no_alpn_protocol})
-    ),
-
-    ok.
-
 normalize_http2_errors_test(_Config) ->
     ?assertMatch(
         {error, {http2, #{type := goaway, error_code := no_error}}},
@@ -484,6 +393,44 @@ normalize_http2_errors_test(_Config) ->
 
     ok.
 
+normalize_idempotent_test(_Config) ->
+    E1 = nhttp_error:connect_timeout(),
+    ?assertEqual(E1, nhttp_error:normalize(E1)),
+
+    E2 = nhttp_error:connect_refused(econnrefused),
+    ?assertEqual(E2, nhttp_error:normalize(E2)),
+
+    E3 = nhttp_error:goaway(no_error, retryable),
+    ?assertEqual(E3, nhttp_error:normalize(E3)),
+
+    E4 = nhttp_error:checkout_timeout(),
+    ?assertEqual(E4, nhttp_error:normalize(E4)),
+
+    E5 = nhttp_error:stream_stopped(reason, acc),
+    ?assertEqual(E5, nhttp_error:normalize(E5)),
+
+    ok.
+
+normalize_legacy_3tuple_test(_Config) ->
+    ?assertEqual(
+        {error, {connection, some_reason}},
+        nhttp_error:normalize({error, connection, some_reason})
+    ),
+    ?assertEqual(
+        {error, {request, {timeout, 5000}}},
+        nhttp_error:normalize({error, request, {timeout, 5000}})
+    ),
+    ?assertEqual(
+        {error, {http2, {goaway, no_error}}},
+        nhttp_error:normalize({error, http2, {goaway, no_error}})
+    ),
+    ?assertEqual(
+        {error, {pool, checkout_timeout}},
+        nhttp_error:normalize({error, pool, checkout_timeout})
+    ),
+
+    ok.
+
 normalize_pool_errors_test(_Config) ->
     ?assertEqual(
         {error, {pool, #{type => checkout_timeout}}},
@@ -515,53 +462,58 @@ normalize_pool_errors_test(_Config) ->
 
     ok.
 
-normalize_legacy_3tuple_test(_Config) ->
-    ?assertEqual(
-        {error, {connection, some_reason}},
-        nhttp_error:normalize({error, connection, some_reason})
+normalize_posix_errors_test(_Config) ->
+    ?assertMatch(
+        {error, {connection, #{type := connect_refused, posix := econnrefused}}},
+        nhttp_error:normalize({error, econnrefused})
     ),
-    ?assertEqual(
-        {error, {request, {timeout, 5000}}},
-        nhttp_error:normalize({error, request, {timeout, 5000}})
-    ),
-    ?assertEqual(
-        {error, {http2, {goaway, no_error}}},
-        nhttp_error:normalize({error, http2, {goaway, no_error}})
-    ),
-    ?assertEqual(
-        {error, {pool, checkout_timeout}},
-        nhttp_error:normalize({error, pool, checkout_timeout})
-    ),
-
-    ok.
-
-normalize_idempotent_test(_Config) ->
-    E1 = nhttp_error:connect_timeout(),
-    ?assertEqual(E1, nhttp_error:normalize(E1)),
-
-    E2 = nhttp_error:connect_refused(econnrefused),
-    ?assertEqual(E2, nhttp_error:normalize(E2)),
-
-    E3 = nhttp_error:goaway(no_error, retryable),
-    ?assertEqual(E3, nhttp_error:normalize(E3)),
-
-    E4 = nhttp_error:checkout_timeout(),
-    ?assertEqual(E4, nhttp_error:normalize(E4)),
-
-    E5 = nhttp_error:stream_stopped(reason, acc),
-    ?assertEqual(E5, nhttp_error:normalize(E5)),
-
-    ok.
-
-normalize_unknown_passthrough_test(_Config) ->
-    ?assertEqual(
-        {error, unknown_error},
-        nhttp_error:normalize({error, unknown_error})
+    ?assertMatch(
+        {error, {connection, #{type := connect_refused, posix := econnrefused}}},
+        nhttp_error:normalize({error, {connect_error, econnrefused}})
     ),
 
     ?assertEqual(
-        {error, some_value},
-        nhttp_error:normalize(some_value)
+        {error, {connection, #{type => connect_timeout}}},
+        nhttp_error:normalize({error, etimedout})
+    ),
+    ?assertEqual(
+        {error, {connection, #{type => connect_timeout}}},
+        nhttp_error:normalize({error, timeout})
+    ),
+    ?assertEqual(
+        {error, {connection, #{type => connect_timeout}}},
+        nhttp_error:normalize({error, connect_timeout})
+    ),
+    ?assertEqual(
+        {error, {connection, #{type => connect_timeout}}},
+        nhttp_error:normalize({error, {connect_timeout, 5000}})
+    ),
+
+    ?assertMatch(
+        {error, {connection, #{type := connect_failed, posix := enetunreach}}},
+        nhttp_error:normalize({error, enetunreach})
+    ),
+    ?assertMatch(
+        {error, {connection, #{type := connect_failed, posix := ehostunreach}}},
+        nhttp_error:normalize({error, ehostunreach})
+    ),
+    ?assertMatch(
+        {error, {connection, #{type := connect_failed, posix := eaddrnotavail}}},
+        nhttp_error:normalize({error, eaddrnotavail})
+    ),
+
+    ?assertMatch(
+        {error, {connection, #{type := connect_failed, posix := eaddrinuse}}},
+        nhttp_error:normalize({error, {connect_error, eaddrinuse}})
+    ),
+
+    ?assertMatch(
+        {error, {request, #{type := recv_error, posix := econnreset}}},
+        nhttp_error:normalize({error, econnreset})
+    ),
+    ?assertMatch(
+        {error, {request, #{type := send_error, posix := epipe}}},
+        nhttp_error:normalize({error, epipe})
     ),
 
     ok.
@@ -620,10 +572,49 @@ normalize_request_errors_test(_Config) ->
 
     ok.
 
-%%%-----------------------------------------------------------------------------
-%%% CLASSIFICATION TESTS
-%%%-----------------------------------------------------------------------------
+normalize_tls_errors_test(_Config) ->
+    ?assertMatch(
+        {error, {connection, #{type := tls_error, reason := certificate_expired}}},
+        nhttp_error:normalize({error, {tls_error, certificate_expired}})
+    ),
 
+    ?assertMatch(
+        {error, {connection, #{type := tls_error, reason := handshake_failure}}},
+        nhttp_error:normalize({error, {ssl, handshake_failure}})
+    ),
+
+    ?assertMatch(
+        {error, {connection, #{type := tls_error, reason := {tls_alert, bad_certificate}}}},
+        nhttp_error:normalize({error, {tls_alert, bad_certificate}})
+    ),
+
+    ?assertMatch(
+        {error, {connection, #{type := alpn_error, reason := h2_not_supported}}},
+        nhttp_error:normalize({error, {alpn_error, h2_not_supported}})
+    ),
+    ?assertMatch(
+        {error, {connection, #{type := alpn_error, reason := no_protocol}}},
+        nhttp_error:normalize({error, no_alpn_protocol})
+    ),
+
+    ok.
+
+normalize_unknown_passthrough_test(_Config) ->
+    ?assertEqual(
+        {error, unknown_error},
+        nhttp_error:normalize({error, unknown_error})
+    ),
+
+    ?assertEqual(
+        {error, some_value},
+        nhttp_error:normalize(some_value)
+    ),
+
+    ok.
+
+%%%-----------------------------------------------------------------------------
+%% CLASSIFICATION TESTS
+%%%-----------------------------------------------------------------------------
 is_retryable_connection_test(_Config) ->
     ?assert(nhttp_error:is_retryable(nhttp_error:connect_timeout())),
     ?assert(nhttp_error:is_retryable(nhttp_error:connect_timeout(5000))),
@@ -632,25 +623,6 @@ is_retryable_connection_test(_Config) ->
     ?assert(nhttp_error:is_retryable(nhttp_error:tls_error(certificate_expired))),
     ?assert(nhttp_error:is_retryable(nhttp_error:alpn_error(no_protocol))),
     ?assert(nhttp_error:is_retryable(nhttp_error:connect_not_ready())),
-
-    ok.
-
-is_retryable_request_test(_Config) ->
-    ?assert(nhttp_error:is_retryable(nhttp_error:connection_closed())),
-    ?assert(nhttp_error:is_retryable(nhttp_error:connection_closed(unexpected))),
-    ?assert(nhttp_error:is_retryable(nhttp_error:connection_closed(retryable))),
-
-    ?assert(nhttp_error:is_retryable(nhttp_error:recv_error(econnreset))),
-
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:request_timeout())),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:request_timeout(5000))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:body_timeout(5000))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:send_error(epipe))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:recv_error(epipe))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:malformed_response(status_line, <<>>))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:response_too_large(1000, 100))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:max_redirects(10))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:redirect_loop(<<"url">>))),
 
     ok.
 
@@ -691,6 +663,25 @@ is_retryable_raw_errors_test(_Config) ->
 
     ok.
 
+is_retryable_request_test(_Config) ->
+    ?assert(nhttp_error:is_retryable(nhttp_error:connection_closed())),
+    ?assert(nhttp_error:is_retryable(nhttp_error:connection_closed(unexpected))),
+    ?assert(nhttp_error:is_retryable(nhttp_error:connection_closed(retryable))),
+
+    ?assert(nhttp_error:is_retryable(nhttp_error:recv_error(econnreset))),
+
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:request_timeout())),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:request_timeout(5000))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:body_timeout(5000))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:send_error(epipe))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:recv_error(epipe))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:malformed_response(status_line, <<>>))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:response_too_large(1000, 100))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:max_redirects(10))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:redirect_loop(<<"url">>))),
+
+    ok.
+
 is_transient_test(_Config) ->
     ?assert(nhttp_error:is_transient(nhttp_error:connection_closed())),
     ?assert(nhttp_error:is_transient(nhttp_error:connection_closed(unexpected))),
@@ -716,9 +707,8 @@ is_transient_test(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% UTILITY TESTS
+%% UTILITY TESTS
 %%%-----------------------------------------------------------------------------
-
 category_extraction_test(_Config) ->
     ?assertEqual(connection, nhttp_error:category(nhttp_error:connect_timeout())),
     ?assertEqual(connection, nhttp_error:category(nhttp_error:connect_refused(econnrefused))),
@@ -776,43 +766,12 @@ format_connection_test(_Config) ->
 
     ok.
 
-format_request_test(_Config) ->
-    ?assertEqual(
-        <<"request timeout">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:request_timeout()))
-    ),
+format_fallback_test(_Config) ->
+    Unknown = iolist_to_binary(nhttp_error:format({error, some_weird_error})),
+    ?assert(binary:match(Unknown, <<"error">>) =/= nomatch),
 
-    ReqTimeout = iolist_to_binary(nhttp_error:format(nhttp_error:request_timeout(30000))),
-    ?assert(binary:match(ReqTimeout, <<"30000ms">>) =/= nomatch),
-
-    BodyTimeout = iolist_to_binary(nhttp_error:format(nhttp_error:body_timeout(10000))),
-    ?assert(binary:match(BodyTimeout, <<"body timeout">>) =/= nomatch),
-
-    ?assertEqual(
-        <<"connection closed">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:connection_closed()))
-    ),
-
-    ?assertEqual(
-        <<"connection closed unexpectedly">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:connection_closed(unexpected)))
-    ),
-
-    SendErr = iolist_to_binary(nhttp_error:format(nhttp_error:send_error(epipe))),
-    ?assert(binary:match(SendErr, <<"send error">>) =/= nomatch),
-
-    RecvErr = iolist_to_binary(nhttp_error:format(nhttp_error:recv_error(econnreset))),
-    ?assert(binary:match(RecvErr, <<"receive error">>) =/= nomatch),
-
-    Malformed = iolist_to_binary(
-        nhttp_error:format(nhttp_error:malformed_response(status_line, <<>>))
-    ),
-    ?assert(binary:match(Malformed, <<"malformed response">>) =/= nomatch),
-
-    TooLarge = iolist_to_binary(
-        nhttp_error:format(nhttp_error:response_too_large(1000000, 100000))
-    ),
-    ?assert(binary:match(TooLarge, <<"too large">>) =/= nomatch),
+    Other = iolist_to_binary(nhttp_error:format(not_an_error)),
+    ?assert(byte_size(Other) > 0),
 
     ok.
 
@@ -879,18 +838,149 @@ format_pool_test(_Config) ->
 
     ok.
 
-format_fallback_test(_Config) ->
-    Unknown = iolist_to_binary(nhttp_error:format({error, some_weird_error})),
-    ?assert(binary:match(Unknown, <<"error">>) =/= nomatch),
+format_request_test(_Config) ->
+    ?assertEqual(
+        <<"request timeout">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:request_timeout()))
+    ),
 
-    Other = iolist_to_binary(nhttp_error:format(not_an_error)),
-    ?assert(byte_size(Other) > 0),
+    ReqTimeout = iolist_to_binary(nhttp_error:format(nhttp_error:request_timeout(30000))),
+    ?assert(binary:match(ReqTimeout, <<"30000ms">>) =/= nomatch),
+
+    BodyTimeout = iolist_to_binary(nhttp_error:format(nhttp_error:body_timeout(10000))),
+    ?assert(binary:match(BodyTimeout, <<"body timeout">>) =/= nomatch),
+
+    ?assertEqual(
+        <<"connection closed">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:connection_closed()))
+    ),
+
+    ?assertEqual(
+        <<"connection closed unexpectedly">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:connection_closed(unexpected)))
+    ),
+
+    SendErr = iolist_to_binary(nhttp_error:format(nhttp_error:send_error(epipe))),
+    ?assert(binary:match(SendErr, <<"send error">>) =/= nomatch),
+
+    RecvErr = iolist_to_binary(nhttp_error:format(nhttp_error:recv_error(econnreset))),
+    ?assert(binary:match(RecvErr, <<"receive error">>) =/= nomatch),
+
+    Malformed = iolist_to_binary(
+        nhttp_error:format(nhttp_error:malformed_response(status_line, <<>>))
+    ),
+    ?assert(binary:match(Malformed, <<"malformed response">>) =/= nomatch),
+
+    TooLarge = iolist_to_binary(
+        nhttp_error:format(nhttp_error:response_too_large(1000000, 100000))
+    ),
+    ?assert(binary:match(TooLarge, <<"too large">>) =/= nomatch),
 
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% SERVER ERROR TESTS
+%% SERVER ERROR TESTS
 %%%-----------------------------------------------------------------------------
+format_server_test(_Config) ->
+    Fmt1 = iolist_to_binary(nhttp_error:format(nhttp_error:handler_init_error(badarg))),
+    ?assert(binary:match(Fmt1, <<"handler init">>) =/= nomatch),
+
+    ?assertEqual(
+        <<"connection closing">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:connection_closing()))
+    ),
+
+    Fmt2 = iolist_to_binary(nhttp_error:format(nhttp_error:server_stream_closed(5))),
+    ?assert(binary:match(Fmt2, <<"stream">>) =/= nomatch),
+
+    Fmt3 = iolist_to_binary(nhttp_error:format(nhttp_error:flow_control_blocked(0, 16384))),
+    ?assert(binary:match(Fmt3, <<"flow control">>) =/= nomatch),
+
+    ?assertEqual(
+        <<"server at capacity">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:at_capacity()))
+    ),
+
+    ?assertEqual(
+        <<"accept timeout">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:accept_timeout()))
+    ),
+
+    ?assertEqual(
+        <<"accept socket closed">>,
+        iolist_to_binary(nhttp_error:format(nhttp_error:accept_closed()))
+    ),
+
+    Fmt4 = iolist_to_binary(nhttp_error:format(nhttp_error:accept_emfile())),
+    ?assert(binary:match(Fmt4, <<"emfile">>) =/= nomatch),
+
+    Fmt5 = iolist_to_binary(nhttp_error:format(nhttp_error:missing_config(port))),
+    ?assert(binary:match(Fmt5, <<"missing config">>) =/= nomatch),
+
+    ok.
+
+is_retryable_server_test(_Config) ->
+    ?assert(nhttp_error:is_retryable(nhttp_error:at_capacity())),
+    ?assert(nhttp_error:is_retryable(nhttp_error:accept_emfile())),
+    ?assert(nhttp_error:is_retryable(nhttp_error:accept_timeout())),
+
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:connection_closing())),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:handler_init_error(badarg))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:protocol_error(frame_size_error))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:server_stream_closed(5))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:flow_control_blocked(0, 16384))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:listen_failed(eaddrinuse))),
+    ?assertNot(nhttp_error:is_retryable(nhttp_error:missing_config(port))),
+
+    ok.
+
+normalize_server_errors_test(_Config) ->
+    ?assertEqual(
+        nhttp_error:handler_init_error(badarg),
+        nhttp_error:normalize({error, {handler_init, badarg}})
+    ),
+
+    ?assertEqual(
+        nhttp_error:connection_closing(),
+        nhttp_error:normalize({error, connection_closing})
+    ),
+
+    ?assertEqual(
+        nhttp_error:server_stream_closed(5),
+        nhttp_error:normalize({error, {stream_closed, 5}})
+    ),
+
+    ?assertEqual(
+        nhttp_error:flow_control_blocked(0, 16384),
+        nhttp_error:normalize({error, {flow_control_blocked, 0, 16384}})
+    ),
+
+    ?assertEqual(
+        nhttp_error:protocol_error(frame_size_error),
+        nhttp_error:normalize({error, {protocol_error, frame_size_error}})
+    ),
+
+    ?assertEqual(
+        nhttp_error:at_capacity(),
+        nhttp_error:normalize({error, at_capacity})
+    ),
+
+    ?assertEqual(
+        nhttp_error:accept_emfile(),
+        nhttp_error:normalize({error, emfile})
+    ),
+
+    ?assertEqual(
+        nhttp_error:missing_config(port),
+        nhttp_error:normalize({error, missing_port})
+    ),
+
+    ?assertEqual(
+        nhttp_error:missing_config(handler),
+        nhttp_error:normalize({error, missing_handler})
+    ),
+
+    ok.
 
 server_constructors_test(_Config) ->
     {error, {server, Map1}} = nhttp_error:handler_init_error(badarg),
@@ -961,110 +1051,101 @@ server_constructors_test(_Config) ->
 
     ok.
 
-normalize_server_errors_test(_Config) ->
-    ?assertEqual(
-        nhttp_error:handler_init_error(badarg),
-        nhttp_error:normalize({error, {handler_init, badarg}})
-    ),
-
-    ?assertEqual(
-        nhttp_error:connection_closing(),
-        nhttp_error:normalize({error, connection_closing})
-    ),
-
-    ?assertEqual(
-        nhttp_error:server_stream_closed(5),
-        nhttp_error:normalize({error, {stream_closed, 5}})
-    ),
-
-    ?assertEqual(
-        nhttp_error:flow_control_blocked(0, 16384),
-        nhttp_error:normalize({error, {flow_control_blocked, 0, 16384}})
-    ),
-
-    ?assertEqual(
-        nhttp_error:protocol_error(frame_size_error),
-        nhttp_error:normalize({error, {protocol_error, frame_size_error}})
-    ),
-
-    ?assertEqual(
-        nhttp_error:at_capacity(),
-        nhttp_error:normalize({error, at_capacity})
-    ),
-
-    ?assertEqual(
-        nhttp_error:accept_emfile(),
-        nhttp_error:normalize({error, emfile})
-    ),
-
-    ?assertEqual(
-        nhttp_error:missing_config(port),
-        nhttp_error:normalize({error, missing_port})
-    ),
-
-    ?assertEqual(
-        nhttp_error:missing_config(handler),
-        nhttp_error:normalize({error, missing_handler})
-    ),
-
-    ok.
-
-is_retryable_server_test(_Config) ->
-    ?assert(nhttp_error:is_retryable(nhttp_error:at_capacity())),
-    ?assert(nhttp_error:is_retryable(nhttp_error:accept_emfile())),
-    ?assert(nhttp_error:is_retryable(nhttp_error:accept_timeout())),
-
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:connection_closing())),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:handler_init_error(badarg))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:protocol_error(frame_size_error))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:server_stream_closed(5))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:flow_control_blocked(0, 16384))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:listen_failed(eaddrinuse))),
-    ?assertNot(nhttp_error:is_retryable(nhttp_error:missing_config(port))),
-
-    ok.
-
-format_server_test(_Config) ->
-    Fmt1 = iolist_to_binary(nhttp_error:format(nhttp_error:handler_init_error(badarg))),
-    ?assert(binary:match(Fmt1, <<"handler init">>) =/= nomatch),
-
-    ?assertEqual(
-        <<"connection closing">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:connection_closing()))
-    ),
-
-    Fmt2 = iolist_to_binary(nhttp_error:format(nhttp_error:server_stream_closed(5))),
-    ?assert(binary:match(Fmt2, <<"stream">>) =/= nomatch),
-
-    Fmt3 = iolist_to_binary(nhttp_error:format(nhttp_error:flow_control_blocked(0, 16384))),
-    ?assert(binary:match(Fmt3, <<"flow control">>) =/= nomatch),
-
-    ?assertEqual(
-        <<"server at capacity">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:at_capacity()))
-    ),
-
-    ?assertEqual(
-        <<"accept timeout">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:accept_timeout()))
-    ),
-
-    ?assertEqual(
-        <<"accept socket closed">>,
-        iolist_to_binary(nhttp_error:format(nhttp_error:accept_closed()))
-    ),
-
-    Fmt4 = iolist_to_binary(nhttp_error:format(nhttp_error:accept_emfile())),
-    ?assert(binary:match(Fmt4, <<"emfile">>) =/= nomatch),
-
-    Fmt5 = iolist_to_binary(nhttp_error:format(nhttp_error:missing_config(port))),
-    ?assert(binary:match(Fmt5, <<"missing config">>) =/= nomatch),
-
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% ADDITIONAL COVERAGE TESTS
+%% ADDITIONAL COVERAGE TESTS
 %%%-----------------------------------------------------------------------------
+format_additional_request_test(_Config) ->
+    Fmt1 = iolist_to_binary(nhttp_error:format(nhttp_error:connection_closed(retryable))),
+    ?assertEqual(<<"connection closed (retryable)">>, Fmt1),
+
+    Fmt2 = iolist_to_binary(nhttp_error:format(nhttp_error:max_redirects(5))),
+    ?assert(binary:match(Fmt2, <<"max redirects">>) =/= nomatch),
+    ?assert(binary:match(Fmt2, <<"5">>) =/= nomatch),
+
+    Fmt3 = iolist_to_binary(
+        nhttp_error:format(nhttp_error:redirect_loop(<<"https://example.com">>))
+    ),
+    ?assert(binary:match(Fmt3, <<"redirect loop">>) =/= nomatch),
+
+    Fmt4 = iolist_to_binary(nhttp_error:format(nhttp_error:file_error(read, enoent))),
+    ?assert(binary:match(Fmt4, <<"file error">>) =/= nomatch),
+
+    Fmt5 = iolist_to_binary(nhttp_error:format(nhttp_error:upload_error(invalid_body))),
+    ?assert(binary:match(Fmt5, <<"upload error">>) =/= nomatch),
+
+    Fmt6 = iolist_to_binary(nhttp_error:format(nhttp_error:stream_stopped(user_cancelled))),
+    ?assert(binary:match(Fmt6, <<"stream stopped">>) =/= nomatch),
+
+    ok.
+
+format_additional_server_test(_Config) ->
+    Fmt1 = iolist_to_binary(nhttp_error:format(nhttp_error:protocol_error(frame_size_error))),
+    ?assert(binary:match(Fmt1, <<"protocol error">>) =/= nomatch),
+
+    Fmt2 = iolist_to_binary(nhttp_error:format(nhttp_error:server_socket_error(econnreset))),
+    ?assert(binary:match(Fmt2, <<"socket error">>) =/= nomatch),
+
+    Fmt3 = iolist_to_binary(nhttp_error:format(nhttp_error:h2_connection_error(protocol_error))),
+    ?assert(binary:match(Fmt3, <<"HTTP/2 connection error">>) =/= nomatch),
+
+    Fmt4 = iolist_to_binary(nhttp_error:format(nhttp_error:h2_error(some_reason))),
+    ?assert(binary:match(Fmt4, <<"HTTP/2 error">>) =/= nomatch),
+
+    Fmt5 = iolist_to_binary(nhttp_error:format(nhttp_error:ws_upgrade_error(bad_handshake))),
+    ?assert(binary:match(Fmt5, <<"WebSocket upgrade error">>) =/= nomatch),
+
+    Fmt6 = iolist_to_binary(nhttp_error:format(nhttp_error:ws_error(protocol_error))),
+    ?assert(binary:match(Fmt6, <<"WebSocket error">>) =/= nomatch),
+
+    Fmt7 = iolist_to_binary(nhttp_error:format(nhttp_error:listen_failed(eaddrinuse))),
+    ?assert(binary:match(Fmt7, <<"listen failed">>) =/= nomatch),
+
+    Fmt8 = iolist_to_binary(
+        nhttp_error:format({error, {server, #{type => no_acceptors}}})
+    ),
+    ?assert(binary:match(Fmt8, <<"no acceptors">>) =/= nomatch),
+
+    ok.
+
+format_unknown_category_test(_Config) ->
+    UnknownCategoryError = {error, {unknown_category, some_reason}},
+    Fmt1 = iolist_to_binary(nhttp_error:format(UnknownCategoryError)),
+    ?assert(binary:match(Fmt1, <<"error:">>) =/= nomatch),
+    ?assert(binary:match(Fmt1, <<"some_reason">>) =/= nomatch),
+
+    CustomError = {error, {custom, #{type => custom_type, data => 123}}},
+    Fmt2 = iolist_to_binary(nhttp_error:format(CustomError)),
+    ?assert(binary:match(Fmt2, <<"error:">>) =/= nomatch),
+
+    BareError = {error, bare_reason},
+    Fmt3 = iolist_to_binary(nhttp_error:format(BareError)),
+    ?assert(binary:match(Fmt3, <<"error:">>) =/= nomatch),
+    ?assert(binary:match(Fmt3, <<"bare_reason">>) =/= nomatch),
+
+    NonError = some_random_term,
+    Fmt4 = iolist_to_binary(nhttp_error:format(NonError)),
+    ?assert(binary:match(Fmt4, <<"some_random_term">>) =/= nomatch),
+
+    ok.
+
+is_retryable_normalize_branch_test(_Config) ->
+    ?assert(nhttp_error:is_retryable({error, etimedout})),
+    ?assert(nhttp_error:is_retryable({error, enetunreach})),
+    ?assert(nhttp_error:is_retryable({error, ehostunreach})),
+
+    ?assertNot(nhttp_error:is_retryable({error, some_random_atom})),
+
+    ?assertNot(nhttp_error:is_retryable({error, bad_status_line})),
+
+    ok.
+
+is_transient_normalize_branch_test(_Config) ->
+    ?assertNot(nhttp_error:is_transient({error, etimedout})),
+    ?assertNot(nhttp_error:is_transient({error, enetunreach})),
+
+    ?assertNot(nhttp_error:is_transient({error, some_random_atom})),
+
+    ok.
 
 normalize_additional_server_errors_test(_Config) ->
     ?assertEqual(
@@ -1101,98 +1182,5 @@ normalize_additional_server_errors_test(_Config) ->
         {error, {server, #{type => no_acceptors}}},
         nhttp_error:normalize({error, no_acceptors})
     ),
-
-    ok.
-
-is_retryable_normalize_branch_test(_Config) ->
-    ?assert(nhttp_error:is_retryable({error, etimedout})),
-    ?assert(nhttp_error:is_retryable({error, enetunreach})),
-    ?assert(nhttp_error:is_retryable({error, ehostunreach})),
-
-    ?assertNot(nhttp_error:is_retryable({error, some_random_atom})),
-
-    ?assertNot(nhttp_error:is_retryable({error, bad_status_line})),
-
-    ok.
-
-is_transient_normalize_branch_test(_Config) ->
-    ?assertNot(nhttp_error:is_transient({error, etimedout})),
-    ?assertNot(nhttp_error:is_transient({error, enetunreach})),
-
-    ?assertNot(nhttp_error:is_transient({error, some_random_atom})),
-
-    ok.
-
-format_additional_server_test(_Config) ->
-    Fmt1 = iolist_to_binary(nhttp_error:format(nhttp_error:protocol_error(frame_size_error))),
-    ?assert(binary:match(Fmt1, <<"protocol error">>) =/= nomatch),
-
-    Fmt2 = iolist_to_binary(nhttp_error:format(nhttp_error:server_socket_error(econnreset))),
-    ?assert(binary:match(Fmt2, <<"socket error">>) =/= nomatch),
-
-    Fmt3 = iolist_to_binary(nhttp_error:format(nhttp_error:h2_connection_error(protocol_error))),
-    ?assert(binary:match(Fmt3, <<"HTTP/2 connection error">>) =/= nomatch),
-
-    Fmt4 = iolist_to_binary(nhttp_error:format(nhttp_error:h2_error(some_reason))),
-    ?assert(binary:match(Fmt4, <<"HTTP/2 error">>) =/= nomatch),
-
-    Fmt5 = iolist_to_binary(nhttp_error:format(nhttp_error:ws_upgrade_error(bad_handshake))),
-    ?assert(binary:match(Fmt5, <<"WebSocket upgrade error">>) =/= nomatch),
-
-    Fmt6 = iolist_to_binary(nhttp_error:format(nhttp_error:ws_error(protocol_error))),
-    ?assert(binary:match(Fmt6, <<"WebSocket error">>) =/= nomatch),
-
-    Fmt7 = iolist_to_binary(nhttp_error:format(nhttp_error:listen_failed(eaddrinuse))),
-    ?assert(binary:match(Fmt7, <<"listen failed">>) =/= nomatch),
-
-    Fmt8 = iolist_to_binary(
-        nhttp_error:format({error, {server, #{type => no_acceptors}}})
-    ),
-    ?assert(binary:match(Fmt8, <<"no acceptors">>) =/= nomatch),
-
-    ok.
-
-format_additional_request_test(_Config) ->
-    Fmt1 = iolist_to_binary(nhttp_error:format(nhttp_error:connection_closed(retryable))),
-    ?assertEqual(<<"connection closed (retryable)">>, Fmt1),
-
-    Fmt2 = iolist_to_binary(nhttp_error:format(nhttp_error:max_redirects(5))),
-    ?assert(binary:match(Fmt2, <<"max redirects">>) =/= nomatch),
-    ?assert(binary:match(Fmt2, <<"5">>) =/= nomatch),
-
-    Fmt3 = iolist_to_binary(
-        nhttp_error:format(nhttp_error:redirect_loop(<<"https://example.com">>))
-    ),
-    ?assert(binary:match(Fmt3, <<"redirect loop">>) =/= nomatch),
-
-    Fmt4 = iolist_to_binary(nhttp_error:format(nhttp_error:file_error(read, enoent))),
-    ?assert(binary:match(Fmt4, <<"file error">>) =/= nomatch),
-
-    Fmt5 = iolist_to_binary(nhttp_error:format(nhttp_error:upload_error(invalid_body))),
-    ?assert(binary:match(Fmt5, <<"upload error">>) =/= nomatch),
-
-    Fmt6 = iolist_to_binary(nhttp_error:format(nhttp_error:stream_stopped(user_cancelled))),
-    ?assert(binary:match(Fmt6, <<"stream stopped">>) =/= nomatch),
-
-    ok.
-
-format_unknown_category_test(_Config) ->
-    UnknownCategoryError = {error, {unknown_category, some_reason}},
-    Fmt1 = iolist_to_binary(nhttp_error:format(UnknownCategoryError)),
-    ?assert(binary:match(Fmt1, <<"error:">>) =/= nomatch),
-    ?assert(binary:match(Fmt1, <<"some_reason">>) =/= nomatch),
-
-    CustomError = {error, {custom, #{type => custom_type, data => 123}}},
-    Fmt2 = iolist_to_binary(nhttp_error:format(CustomError)),
-    ?assert(binary:match(Fmt2, <<"error:">>) =/= nomatch),
-
-    BareError = {error, bare_reason},
-    Fmt3 = iolist_to_binary(nhttp_error:format(BareError)),
-    ?assert(binary:match(Fmt3, <<"error:">>) =/= nomatch),
-    ?assert(binary:match(Fmt3, <<"bare_reason">>) =/= nomatch),
-
-    NonError = some_random_term,
-    Fmt4 = iolist_to_binary(nhttp_error:format(NonError)),
-    ?assert(binary:match(Fmt4, <<"some_random_term">>) =/= nomatch),
 
     ok.

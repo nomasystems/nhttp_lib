@@ -10,9 +10,8 @@ Exercised via nhttp_props_SUITE.
 -include_lib("triq/include/triq.hrl").
 
 %%%-----------------------------------------------------------------------------
-%%% PROPERTIES
+%% PROPERTIES
 %%%-----------------------------------------------------------------------------
-
 %% RFC 9110 Section 9.2.2: every safe method is idempotent.
 -spec prop_safe_implies_idempotent() -> triq:property().
 prop_safe_implies_idempotent() ->
@@ -23,14 +22,15 @@ prop_safe_implies_idempotent() ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% GENERATORS
+%% GENERATORS
 %%%-----------------------------------------------------------------------------
-
 -spec method_gen() -> triq_dom:domain().
 method_gen() ->
     oneof([
         elements([get, head, post, put, delete, connect, options, trace, patch, query]),
-        ?LET(Token, non_empty(list(token_char_gen())), nhttp_lib:decode_method(list_to_binary(Token)))
+        ?LET(
+            Token, non_empty(list(token_char_gen())), nhttp_lib:decode_method(list_to_binary(Token))
+        )
     ]).
 
 -spec token_char_gen() -> triq_dom:domain().

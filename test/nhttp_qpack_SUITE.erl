@@ -18,9 +18,8 @@ blocked stream handling, acknowledgment flow, and error paths.
 -define(TABLE_CONFIG, #{max_table_capacity => ?TABLE_CAPACITY, max_blocked_streams => 10}).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, static_only},
@@ -34,6 +33,15 @@ all() ->
         {group, encode_lowercase},
         {group, field_validity}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -101,27 +109,31 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% STATIC-ONLY TESTS
+%% STATIC-ONLY TESTS
 %%%-----------------------------------------------------------------------------
+static_literal_name(_Config) ->
+    {ok, Enc} = nhttp_qpack:new_encoder(#{}),
+    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":path">>, <<"/custom/path">>}
+    ],
+    {ok, _Enc1, _EncStream, FieldData} =
+        nhttp_qpack:encode_field_section(Enc, 0, Headers),
+    FieldBin = iolist_to_binary(FieldData),
+    {ok, _Dec1, _DecStream, Decoded} =
+        nhttp_qpack:decode_field_section(Dec, 0, FieldBin),
+    ?assertEqual(Headers, Decoded).
 
 static_method_path(_Config) ->
     {ok, Enc} = nhttp_qpack:new_encoder(#{}),
@@ -130,18 +142,6 @@ static_method_path(_Config) ->
         {<<":method">>, <<"GET">>},
         {<<":path">>, <<"/">>}
     ],
-    {ok, _Enc1, EncStream, FieldData} =
-        nhttp_qpack:encode_field_section(Enc, 0, Headers),
-    ?assertEqual(<<>>, iolist_to_binary(EncStream)),
-    FieldBin = iolist_to_binary(FieldData),
-    {ok, _Dec1, _DecStream, Decoded} =
-        nhttp_qpack:decode_field_section(Dec, 0, FieldBin),
-    ?assertEqual(Headers, Decoded).
-
-static_status_200(_Config) ->
-    {ok, Enc} = nhttp_qpack:new_encoder(#{}),
-    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
-    Headers = [{<<":status">>, <<"200">>}],
     {ok, _Enc1, EncStream, FieldData} =
         nhttp_qpack:encode_field_section(Enc, 0, Headers),
     ?assertEqual(<<>>, iolist_to_binary(EncStream)),
@@ -167,52 +167,21 @@ static_multiple_headers(_Config) ->
         nhttp_qpack:decode_field_section(Dec, 0, FieldBin),
     ?assertEqual(Headers, Decoded).
 
-static_literal_name(_Config) ->
+static_status_200(_Config) ->
     {ok, Enc} = nhttp_qpack:new_encoder(#{}),
     {ok, Dec} = nhttp_qpack:new_decoder(#{}),
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":path">>, <<"/custom/path">>}
-    ],
-    {ok, _Enc1, _EncStream, FieldData} =
+    Headers = [{<<":status">>, <<"200">>}],
+    {ok, _Enc1, EncStream, FieldData} =
         nhttp_qpack:encode_field_section(Enc, 0, Headers),
+    ?assertEqual(<<>>, iolist_to_binary(EncStream)),
     FieldBin = iolist_to_binary(FieldData),
     {ok, _Dec1, _DecStream, Decoded} =
         nhttp_qpack:decode_field_section(Dec, 0, FieldBin),
     ?assertEqual(Headers, Decoded).
 
 %%%-----------------------------------------------------------------------------
-%%% DYNAMIC TABLE TESTS
+%% DYNAMIC TABLE TESTS
 %%%-----------------------------------------------------------------------------
-
-dynamic_insert_and_reference(_Config) ->
-    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
-    {ok, Enc} = nhttp_qpack:new_encoder(Config),
-    {ok, Dec} = nhttp_qpack:new_decoder(Config),
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<"x-custom">>, <<"value1">>}
-    ],
-    {ok, Enc1, EncStream, FieldData} =
-        nhttp_qpack:encode_field_section(Enc, 0, Headers),
-    EncStreamBin = iolist_to_binary(EncStream),
-    ?assert(byte_size(EncStreamBin) > 0),
-    {ok, Dec1, []} =
-        nhttp_qpack:feed_encoder_stream(Dec, EncStreamBin),
-    FieldBin = iolist_to_binary(FieldData),
-    {ok, Dec2, DecStream, Decoded} =
-        nhttp_qpack:decode_field_section(Dec1, 0, FieldBin),
-    ?assertEqual(Headers, Decoded),
-    DecStreamBin = iolist_to_binary(DecStream),
-    case byte_size(DecStreamBin) > 0 of
-        true ->
-            {ok, _Enc2} =
-                nhttp_qpack:feed_decoder_stream(Enc1, DecStreamBin);
-        false ->
-            ok
-    end,
-    _ = Dec2.
-
 dynamic_custom_headers(_Config) ->
     Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
     {ok, Enc} = nhttp_qpack:new_encoder(Config),
@@ -265,36 +234,37 @@ dynamic_eviction(_Config) ->
         nhttp_qpack:decode_field_section(Dec3, 4, FieldBin2),
     ?assertEqual(Headers2, Decoded2).
 
-%%%-----------------------------------------------------------------------------
-%%% BLOCKED STREAM TESTS
-%%%-----------------------------------------------------------------------------
-
-blocked_then_unblocked(_Config) ->
+dynamic_insert_and_reference(_Config) ->
     Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
     {ok, Enc} = nhttp_qpack:new_encoder(Config),
     {ok, Dec} = nhttp_qpack:new_decoder(Config),
     Headers = [
-        {<<":method">>, <<"POST">>},
-        {<<"x-request-id">>, <<"abc123">>}
+        {<<":method">>, <<"GET">>},
+        {<<"x-custom">>, <<"value1">>}
     ],
-    {ok, _Enc1, EncStream, FieldData} =
+    {ok, Enc1, EncStream, FieldData} =
         nhttp_qpack:encode_field_section(Enc, 0, Headers),
-    FieldBin = iolist_to_binary(FieldData),
     EncStreamBin = iolist_to_binary(EncStream),
-    case nhttp_qpack:decode_field_section(Dec, 0, FieldBin) of
-        {blocked, Dec1} ->
-            {ok, Dec2, Unblocked} =
-                nhttp_qpack:feed_encoder_stream(
-                    Dec1, EncStreamBin
-                ),
-            ?assertEqual(1, length(Unblocked)),
-            [{0, _DecStream, DecodedHeaders}] = Unblocked,
-            ?assertEqual(Headers, DecodedHeaders),
-            _ = Dec2;
-        {ok, _Dec1, _DecStream, Decoded} ->
-            ?assertEqual(Headers, Decoded)
-    end.
+    ?assert(byte_size(EncStreamBin) > 0),
+    {ok, Dec1, []} =
+        nhttp_qpack:feed_encoder_stream(Dec, EncStreamBin),
+    FieldBin = iolist_to_binary(FieldData),
+    {ok, Dec2, DecStream, Decoded} =
+        nhttp_qpack:decode_field_section(Dec1, 0, FieldBin),
+    ?assertEqual(Headers, Decoded),
+    DecStreamBin = iolist_to_binary(DecStream),
+    case byte_size(DecStreamBin) > 0 of
+        true ->
+            {ok, _Enc2} =
+                nhttp_qpack:feed_decoder_stream(Enc1, DecStreamBin);
+        false ->
+            ok
+    end,
+    _ = Dec2.
 
+%%%-----------------------------------------------------------------------------
+%% BLOCKED STREAM TESTS
+%%%-----------------------------------------------------------------------------
 blocked_stream_limit(_Config) ->
     Config = #{
         max_table_capacity => 4096,
@@ -330,9 +300,52 @@ blocked_stream_limit(_Config) ->
             ok
     end.
 
+blocked_then_unblocked(_Config) ->
+    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
+    {ok, Enc} = nhttp_qpack:new_encoder(Config),
+    {ok, Dec} = nhttp_qpack:new_decoder(Config),
+    Headers = [
+        {<<":method">>, <<"POST">>},
+        {<<"x-request-id">>, <<"abc123">>}
+    ],
+    {ok, _Enc1, EncStream, FieldData} =
+        nhttp_qpack:encode_field_section(Enc, 0, Headers),
+    FieldBin = iolist_to_binary(FieldData),
+    EncStreamBin = iolist_to_binary(EncStream),
+    case nhttp_qpack:decode_field_section(Dec, 0, FieldBin) of
+        {blocked, Dec1} ->
+            {ok, Dec2, Unblocked} =
+                nhttp_qpack:feed_encoder_stream(
+                    Dec1, EncStreamBin
+                ),
+            ?assertEqual(1, length(Unblocked)),
+            [{0, _DecStream, DecodedHeaders}] = Unblocked,
+            ?assertEqual(Headers, DecodedHeaders),
+            _ = Dec2;
+        {ok, _Dec1, _DecStream, Decoded} ->
+            ?assertEqual(Headers, Decoded)
+    end.
+
 %%%-----------------------------------------------------------------------------
-%%% ACKNOWLEDGMENT TESTS
+%% ACKNOWLEDGMENT TESTS
 %%%-----------------------------------------------------------------------------
+insert_count_increment(_Config) ->
+    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
+    {ok, Enc0} = nhttp_qpack:new_encoder(Config),
+    Headers = [{<<"x-inc">>, <<"test">>}],
+    {ok, Enc1, EncStream, _FD} =
+        nhttp_qpack:encode_field_section(Enc0, 0, Headers),
+    EncBin = iolist_to_binary(EncStream),
+    case byte_size(EncBin) > 0 of
+        true ->
+            ICIData = iolist_to_binary(
+                nhttp_qpack_decoder_instruction:encode_insert_count_increment(1)
+            ),
+            {ok, _Enc2} =
+                nhttp_qpack:feed_decoder_stream(Enc1, ICIData);
+        false ->
+            ok
+    end.
 
 section_ack_updates_krc(_Config) ->
     Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
@@ -373,40 +386,9 @@ stream_cancellation(_Config) ->
     ),
     {ok, _Enc2} = nhttp_qpack:feed_decoder_stream(Enc1, CancelData).
 
-insert_count_increment(_Config) ->
-    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
-    {ok, Enc0} = nhttp_qpack:new_encoder(Config),
-    Headers = [{<<"x-inc">>, <<"test">>}],
-    {ok, Enc1, EncStream, _FD} =
-        nhttp_qpack:encode_field_section(Enc0, 0, Headers),
-    EncBin = iolist_to_binary(EncStream),
-    case byte_size(EncBin) > 0 of
-        true ->
-            ICIData = iolist_to_binary(
-                nhttp_qpack_decoder_instruction:encode_insert_count_increment(1)
-            ),
-            {ok, _Enc2} =
-                nhttp_qpack:feed_decoder_stream(Enc1, ICIData);
-        false ->
-            ok
-    end.
-
 %%%-----------------------------------------------------------------------------
-%%% SEQUENTIAL TESTS
+%% SEQUENTIAL TESTS
 %%%-----------------------------------------------------------------------------
-
-multiple_field_sections(_Config) ->
-    Config = #{max_table_capacity => 4096, max_blocked_streams => 100},
-    {ok, Enc0} = nhttp_qpack:new_encoder(Config),
-    {ok, Dec0} = nhttp_qpack:new_decoder(Config),
-    Requests = [
-        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}],
-        [{<<":method">>, <<"POST">>}, {<<":path">>, <<"/api">>}],
-        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/index.html">>}],
-        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]
-    ],
-    encode_decode_sequence(Requests, Enc0, Dec0, 0).
-
 encoder_decoder_full_flow(_Config) ->
     Config = #{
         max_table_capacity => 4096,
@@ -438,10 +420,21 @@ encoder_decoder_full_flow(_Config) ->
     ],
     {_Enc3, _Dec3} = roundtrip_with_streams(Enc2, Dec2, 8, H3).
 
-%%%-----------------------------------------------------------------------------
-%%% RECONCILE TESTS (RFC 9204 Section 3.2.3 peer-limit negotiation)
-%%%-----------------------------------------------------------------------------
+multiple_field_sections(_Config) ->
+    Config = #{max_table_capacity => 4096, max_blocked_streams => 100},
+    {ok, Enc0} = nhttp_qpack:new_encoder(Config),
+    {ok, Dec0} = nhttp_qpack:new_decoder(Config),
+    Requests = [
+        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}],
+        [{<<":method">>, <<"POST">>}, {<<":path">>, <<"/api">>}],
+        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/index.html">>}],
+        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]
+    ],
+    encode_decode_sequence(Requests, Enc0, Dec0, 0).
 
+%%%-----------------------------------------------------------------------------
+%% RECONCILE TESTS (RFC 9204 SECTION 3.2.3 PEER-LIMIT NEGOTIATION)
+%%%-----------------------------------------------------------------------------
 dormant_encoder() ->
     {ok, Enc} = nhttp_qpack:new_encoder(#{
         max_table_capacity => 0,
@@ -473,18 +466,6 @@ reconcile_dormant_until_peer(_Config) ->
         nhttp_qpack:decode_field_section(Dec1, 0, iolist_to_binary(FieldData1)),
     ?assertEqual(Headers, Decoded1).
 
-reconcile_peer_zero_stays_dormant(_Config) ->
-    Enc0 = dormant_encoder(),
-    Enc1 = nhttp_qpack:reconcile_peer_limits(0, 0, Enc0),
-    Headers = [{<<"x-custom">>, <<"value1">>}],
-    {ok, _Enc2, EncStream, FieldData} =
-        nhttp_qpack:encode_field_section(Enc1, 0, Headers),
-    ?assertEqual(<<>>, iolist_to_binary(EncStream)),
-    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
-    {ok, _, _, Decoded} =
-        nhttp_qpack:decode_field_section(Dec, 0, iolist_to_binary(FieldData)),
-    ?assertEqual(Headers, Decoded).
-
 reconcile_min_capacity(_Config) ->
     Enc0 = dormant_encoder(),
     Enc1 = nhttp_qpack:reconcile_peer_limits(128, 10, Enc0),
@@ -506,6 +487,18 @@ reconcile_peer_blocked_zero(_Config) ->
         nhttp_qpack:encode_field_section(Enc1, 0, Headers),
     {ok, Dec} = nhttp_qpack:new_decoder(#{max_table_capacity => 4096, max_blocked_streams => 0}),
     {ok, _Dec1, _DecStream, Decoded} =
+        nhttp_qpack:decode_field_section(Dec, 0, iolist_to_binary(FieldData)),
+    ?assertEqual(Headers, Decoded).
+
+reconcile_peer_zero_stays_dormant(_Config) ->
+    Enc0 = dormant_encoder(),
+    Enc1 = nhttp_qpack:reconcile_peer_limits(0, 0, Enc0),
+    Headers = [{<<"x-custom">>, <<"value1">>}],
+    {ok, _Enc2, EncStream, FieldData} =
+        nhttp_qpack:encode_field_section(Enc1, 0, Headers),
+    ?assertEqual(<<>>, iolist_to_binary(EncStream)),
+    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
+    {ok, _, _, Decoded} =
         nhttp_qpack:decode_field_section(Dec, 0, iolist_to_binary(FieldData)),
     ?assertEqual(Headers, Decoded).
 
@@ -533,16 +526,8 @@ reconcile_then_steady_state_nonblocking(_Config) ->
     ?assertEqual(Headers, Decoded2).
 
 %%%-----------------------------------------------------------------------------
-%%% ERROR PATH TESTS
+%% ERROR PATH TESTS
 %%%-----------------------------------------------------------------------------
-
-empty_field_section(_Config) ->
-    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
-    ?assertMatch(
-        {error, _},
-        nhttp_qpack:decode_field_section(Dec, 0, <<>>)
-    ).
-
 decode_invalid_data(_Config) ->
     {ok, Dec} = nhttp_qpack:new_decoder(#{}),
     Garbage = crypto:strong_rand_bytes(32),
@@ -553,36 +538,16 @@ decode_invalid_data(_Config) ->
         {blocked, _} -> ok
     end.
 
-%%%-----------------------------------------------------------------------------
-%%% DECODER COVERAGE TESTS
-%%%-----------------------------------------------------------------------------
+empty_field_section(_Config) ->
+    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
+    ?assertMatch(
+        {error, _},
+        nhttp_qpack:decode_field_section(Dec, 0, <<>>)
+    ).
 
-decoder_encoder_stream_instructions(_Config) ->
-    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
-    {ok, Dec0} = nhttp_qpack:new_decoder(Config),
-    CapInstr = iolist_to_binary(
-        nhttp_qpack_encoder_instruction:encode_set_capacity(4096)
-    ),
-    InsertInstr = iolist_to_binary(
-        nhttp_qpack_encoder_instruction:encode_insert_literal_name(
-            <<"x-test">>, <<"hello">>, false
-        )
-    ),
-    EncData = <<CapInstr/binary, InsertInstr/binary>>,
-    {ok, Dec1, []} = nhttp_qpack:feed_encoder_stream(Dec0, EncData),
-    Prefix = iolist_to_binary(
-        nhttp_qpack_field_line:encode_prefix(1, 1, 128)
-    ),
-    Rep = iolist_to_binary(
-        nhttp_qpack_field_line:encode_representation(
-            {indexed, dynamic, 0}, false
-        )
-    ),
-    FieldBin = <<Prefix/binary, Rep/binary>>,
-    {ok, _Dec2, _DecStream, Decoded} =
-        nhttp_qpack:decode_field_section(Dec1, 0, FieldBin),
-    ?assertEqual([{<<"x-test">>, <<"hello">>}], Decoded).
-
+%%%-----------------------------------------------------------------------------
+%% DECODER COVERAGE TESTS
+%%%-----------------------------------------------------------------------------
 decoder_duplicate_instruction(_Config) ->
     Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
     {ok, Dec0} = nhttp_qpack:new_decoder(Config),
@@ -642,6 +607,38 @@ decoder_dynamic_name_ref(_Config) ->
     {ok, _Dec2, _DecStream, Decoded} =
         nhttp_qpack:decode_field_section(Dec1, 0, FieldBin),
     ?assertEqual([{<<"x-name">>, <<"val2">>}], Decoded).
+
+decoder_empty_encoder_stream(_Config) ->
+    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
+    {ok, Dec0} = nhttp_qpack:new_decoder(Config),
+    {ok, Dec1, []} = nhttp_qpack:feed_encoder_stream(Dec0, <<>>),
+    _ = Dec1.
+
+decoder_encoder_stream_instructions(_Config) ->
+    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
+    {ok, Dec0} = nhttp_qpack:new_decoder(Config),
+    CapInstr = iolist_to_binary(
+        nhttp_qpack_encoder_instruction:encode_set_capacity(4096)
+    ),
+    InsertInstr = iolist_to_binary(
+        nhttp_qpack_encoder_instruction:encode_insert_literal_name(
+            <<"x-test">>, <<"hello">>, false
+        )
+    ),
+    EncData = <<CapInstr/binary, InsertInstr/binary>>,
+    {ok, Dec1, []} = nhttp_qpack:feed_encoder_stream(Dec0, EncData),
+    Prefix = iolist_to_binary(
+        nhttp_qpack_field_line:encode_prefix(1, 1, 128)
+    ),
+    Rep = iolist_to_binary(
+        nhttp_qpack_field_line:encode_representation(
+            {indexed, dynamic, 0}, false
+        )
+    ),
+    FieldBin = <<Prefix/binary, Rep/binary>>,
+    {ok, _Dec2, _DecStream, Decoded} =
+        nhttp_qpack:decode_field_section(Dec1, 0, FieldBin),
+    ?assertEqual([{<<"x-test">>, <<"hello">>}], Decoded).
 
 decoder_literal_name_ref_fields(_Config) ->
     Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
@@ -710,70 +707,6 @@ decoder_post_base_fields(_Config) ->
         Decoded
     ).
 
-decoder_empty_encoder_stream(_Config) ->
-    Config = #{max_table_capacity => 4096, max_blocked_streams => 10},
-    {ok, Dec0} = nhttp_qpack:new_decoder(Config),
-    {ok, Dec1, []} = nhttp_qpack:feed_encoder_stream(Dec0, <<>>),
-    _ = Dec1.
-
-%%%-----------------------------------------------------------------------------
-%%% FIELD VALIDITY TESTS (RFC 9113 SECTION 8.2.1, RFC 9114 SECTION 4.1.2)
-%%%
-%%% The decoder reports a field that breaks the rule apart from a
-%%% decompression failure, because RFC 9114 Section 4.1.2 makes the first a
-%%% stream error and RFC 9204 Section 2.2 makes the second a connection error.
-%%%-----------------------------------------------------------------------------
-
-literal_uppercase_name_is_invalid_field(_Config) ->
-    ?assertEqual(
-        {error, {invalid_field, uppercase_field_name, <<"X-Bad">>}},
-        decode_literal(<<"X-Bad">>, <<"v">>)
-    ).
-
-literal_name_with_interior_colon_is_invalid_field(_Config) ->
-    ?assertEqual(
-        {error, {invalid_field, invalid_field_name_char, <<"x:bad">>}},
-        decode_literal(<<"x:bad">>, <<"v">>)
-    ).
-
-literal_empty_name_is_invalid_field(_Config) ->
-    ?assertEqual(
-        {error, {invalid_field, empty_field_name, <<>>}},
-        decode_literal(<<>>, <<"v">>)
-    ).
-
-literal_value_with_cr_is_invalid_field(_Config) ->
-    ?assertEqual(
-        {error, {invalid_field, invalid_field_value_char, <<"x-bad">>}},
-        decode_literal(<<"x-bad">>, <<"a\rb">>)
-    ).
-
-literal_value_edge_whitespace_is_invalid_field(_Config) ->
-    ?assertEqual(
-        {error, {invalid_field, field_value_edge_whitespace, <<"x-bad">>}},
-        decode_literal(<<"x-bad">>, <<" v">>)
-    ),
-    ?assertEqual(
-        {error, {invalid_field, field_value_edge_whitespace, <<"x-bad">>}},
-        decode_literal(<<"x-bad">>, <<"v\t">>)
-    ).
-
-%% The name comes from the static table, which holds lowercase names, but the
-%% value comes from the wire and is read.
-literal_name_ref_value_is_validated(_Config) ->
-    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
-    Section = field_section([{literal_name_ref, static, 0, <<"a\nb">>, false}]),
-    ?assertMatch(
-        {error, {invalid_field, invalid_field_value_char, _}},
-        nhttp_qpack:decode_field_section(Dec, 0, Section)
-    ).
-
-literal_pseudo_header_name_is_accepted(_Config) ->
-    ?assertMatch(
-        {ok, _Dec, _DecStream, [{<<":method">>, <<"GET">>}]},
-        decode_literal(<<":method">>, <<"GET">>)
-    ).
-
 encoder_stream_literal_name_is_validated(_Config) ->
     {ok, Dec} = nhttp_qpack:new_decoder(?TABLE_CONFIG),
     Data = encoder_stream([
@@ -798,9 +731,63 @@ encoder_stream_name_ref_value_is_validated(_Config) ->
         nhttp_qpack:feed_encoder_stream(Dec, Data)
     ).
 
-%% A refused insert must not advance the insert count. A field section that
-%% requires the second entry stays blocked, which it cannot do if the entry
-%% had landed.
+literal_empty_name_is_invalid_field(_Config) ->
+    ?assertEqual(
+        {error, {invalid_field, empty_field_name, <<>>}},
+        decode_literal(<<>>, <<"v">>)
+    ).
+
+-doc """
+The name comes from the static table, which holds lowercase names, but the
+value comes from the wire and is read.
+""".
+literal_name_ref_value_is_validated(_Config) ->
+    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
+    Section = field_section([{literal_name_ref, static, 0, <<"a\nb">>, false}]),
+    ?assertMatch(
+        {error, {invalid_field, invalid_field_value_char, _}},
+        nhttp_qpack:decode_field_section(Dec, 0, Section)
+    ).
+
+literal_name_with_interior_colon_is_invalid_field(_Config) ->
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_name_char, <<"x:bad">>}},
+        decode_literal(<<"x:bad">>, <<"v">>)
+    ).
+
+literal_pseudo_header_name_is_accepted(_Config) ->
+    ?assertMatch(
+        {ok, _Dec, _DecStream, [{<<":method">>, <<"GET">>}]},
+        decode_literal(<<":method">>, <<"GET">>)
+    ).
+
+literal_uppercase_name_is_invalid_field(_Config) ->
+    ?assertEqual(
+        {error, {invalid_field, uppercase_field_name, <<"X-Bad">>}},
+        decode_literal(<<"X-Bad">>, <<"v">>)
+    ).
+
+literal_value_edge_whitespace_is_invalid_field(_Config) ->
+    ?assertEqual(
+        {error, {invalid_field, field_value_edge_whitespace, <<"x-bad">>}},
+        decode_literal(<<"x-bad">>, <<" v">>)
+    ),
+    ?assertEqual(
+        {error, {invalid_field, field_value_edge_whitespace, <<"x-bad">>}},
+        decode_literal(<<"x-bad">>, <<"v\t">>)
+    ).
+
+literal_value_with_cr_is_invalid_field(_Config) ->
+    ?assertEqual(
+        {error, {invalid_field, invalid_field_value_char, <<"x-bad">>}},
+        decode_literal(<<"x-bad">>, <<"a\rb">>)
+    ).
+
+-doc """
+A refused insert must not advance the insert count. A field section that
+requires the second entry stays blocked, which it cannot do if the entry
+had landed.
+""".
 refused_insert_leaves_the_dynamic_table_unchanged(_Config) ->
     {ok, Dec0} = nhttp_qpack:new_decoder(?TABLE_CONFIG),
     Good = encoder_stream([
@@ -827,9 +814,8 @@ refused_insert_leaves_the_dynamic_table_unchanged(_Config) ->
     ?assertMatch({blocked, _Dec}, nhttp_qpack:decode_field_section(Dec1, 4, TwoEntries)).
 
 %%%-----------------------------------------------------------------------------
-%%% ENCODE LOWERCASE TESTS (RFC 9114 Section 4.2)
+%% ENCODE LOWERCASE TESTS (RFC 9114 SECTION 4.2)
 %%%-----------------------------------------------------------------------------
-
 mixed_case_name_encodes_as_lowercase(_Config) ->
     Value = <<"text/html">>,
     ?assertEqual(
@@ -841,33 +827,11 @@ mixed_case_name_encodes_as_lowercase(_Config) ->
         encode_fresh([{<<"X-Custom-Field">>, Value}])
     ).
 
-%% Static entry 31 is `accept-encoding: gzip, deflate, br'. The whole section
-%% is a two octet prefix and one indexed representation, so the length answers
-%% whether the mixed case name reached the entry or took a literal.
-mixed_case_name_hits_the_static_entry(_Config) ->
-    {ok, Enc} = nhttp_qpack:new_encoder(#{}),
-    Header = {<<"Accept-Encoding">>, <<"gzip, deflate, br">>},
-    {ok, _Enc1, EncStream, FieldData} =
-        nhttp_qpack:encode_field_section(Enc, 0, [Header]),
-    ?assertEqual(<<>>, iolist_to_binary(EncStream)),
-    ?assertEqual(<<0, 0, 2#11:2, 31:6>>, iolist_to_binary(FieldData)).
-
-mixed_case_name_round_trips_lowercase(_Config) ->
-    {ok, Enc} = nhttp_qpack:new_encoder(#{}),
-    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
-    Headers = [{<<"X-Request-Id">>, <<"abc">>}, {<<"Content-Type">>, <<"text/html">>}],
-    {ok, _Enc1, _EncStream, FieldData} =
-        nhttp_qpack:encode_field_section(Enc, 0, Headers),
-    {ok, _Dec1, _DecStream, Decoded} =
-        nhttp_qpack:decode_field_section(Dec, 0, iolist_to_binary(FieldData)),
-    ?assertEqual(
-        [{<<"x-request-id">>, <<"abc">>}, {<<"content-type">>, <<"text/html">>}],
-        Decoded
-    ).
-
-%% The decoder holds the entry the insert instruction named. It resolves the
-%% index of the second section to that entry, so the lowercase name it returns
-%% is the name the encoder put in both tables.
+-doc """
+The decoder holds the entry the insert instruction named. It resolves the
+index of the second section to that entry, so the lowercase name it returns
+is the name the encoder put in both tables.
+""".
 mixed_case_name_enters_the_table_lowercase(_Config) ->
     {ok, Enc0} = nhttp_qpack:new_encoder(?TABLE_CONFIG),
     {ok, Dec0} = nhttp_qpack:new_decoder(?TABLE_CONFIG),
@@ -885,6 +849,17 @@ mixed_case_name_enters_the_table_lowercase(_Config) ->
         nhttp_qpack:decode_field_section(Dec2, 4, iolist_to_binary(FD2)),
     ?assertEqual([{<<"x-custom">>, <<"v">>}], Decoded2).
 
+%% Static entry 31 is `accept-encoding: gzip, deflate, br'. The whole section
+%% is a two octet prefix and one indexed representation, so the length answers
+%% whether the mixed case name reached the entry or took a literal.
+mixed_case_name_hits_the_static_entry(_Config) ->
+    {ok, Enc} = nhttp_qpack:new_encoder(#{}),
+    Header = {<<"Accept-Encoding">>, <<"gzip, deflate, br">>},
+    {ok, _Enc1, EncStream, FieldData} =
+        nhttp_qpack:encode_field_section(Enc, 0, [Header]),
+    ?assertEqual(<<>>, iolist_to_binary(EncStream)),
+    ?assertEqual(<<0, 0, 2#11:2, 31:6>>, iolist_to_binary(FieldData)).
+
 mixed_case_name_lowercases_the_insert_instruction(_Config) ->
     {ok, Enc} = nhttp_qpack:new_encoder(?TABLE_CONFIG),
     {ok, _Enc1, EncStream, _FieldData} =
@@ -897,43 +872,27 @@ mixed_case_name_lowercases_the_insert_instruction(_Config) ->
         nhttp_qpack_encoder_instruction:decode(Rest)
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% HELPERS
-%%%-----------------------------------------------------------------------------
-
--spec encode_fresh([{binary(), binary()}]) -> binary().
-encode_fresh(Headers) ->
+mixed_case_name_round_trips_lowercase(_Config) ->
     {ok, Enc} = nhttp_qpack:new_encoder(#{}),
+    {ok, Dec} = nhttp_qpack:new_decoder(#{}),
+    Headers = [{<<"X-Request-Id">>, <<"abc">>}, {<<"Content-Type">>, <<"text/html">>}],
     {ok, _Enc1, _EncStream, FieldData} =
         nhttp_qpack:encode_field_section(Enc, 0, Headers),
-    iolist_to_binary(FieldData).
+    {ok, _Dec1, _DecStream, Decoded} =
+        nhttp_qpack:decode_field_section(Dec, 0, iolist_to_binary(FieldData)),
+    ?assertEqual(
+        [{<<"x-request-id">>, <<"abc">>}, {<<"content-type">>, <<"text/html">>}],
+        Decoded
+    ).
 
+%%%-----------------------------------------------------------------------------
+%% HELPERS
+%%%-----------------------------------------------------------------------------
 -spec decode_literal(binary(), binary()) -> term().
 decode_literal(Name, Value) ->
     {ok, Dec} = nhttp_qpack:new_decoder(#{}),
     Section = field_section([{literal, Name, Value, false}]),
     nhttp_qpack:decode_field_section(Dec, 0, Section).
-
--spec field_section([nhttp_qpack_field_line:representation()]) -> binary().
-field_section(Reps) ->
-    field_section(Reps, 0, 0).
-
--spec field_section(
-    [nhttp_qpack_field_line:representation()], non_neg_integer(), non_neg_integer()
-) -> binary().
-field_section(Reps, RequiredInsertCount, Base) ->
-    Prefix = nhttp_qpack_field_line:encode_prefix(
-        RequiredInsertCount, Base, ?TABLE_CAPACITY div 32
-    ),
-    Encoded = [nhttp_qpack_field_line:encode_representation(Rep, false) || Rep <- Reps],
-    iolist_to_binary([Prefix, Encoded]).
-
--spec encoder_stream([iodata()]) -> binary().
-encoder_stream(Instructions) ->
-    iolist_to_binary([
-        nhttp_qpack_encoder_instruction:encode_set_capacity(?TABLE_CAPACITY)
-        | Instructions
-    ]).
 
 -spec encode_decode_sequence(
     [[{binary(), binary()}]],
@@ -969,6 +928,34 @@ encode_decode_sequence(
                 E
         end,
     encode_decode_sequence(Rest, Enc2, Dec3, StreamId + 4).
+
+-spec encode_fresh([{binary(), binary()}]) -> binary().
+encode_fresh(Headers) ->
+    {ok, Enc} = nhttp_qpack:new_encoder(#{}),
+    {ok, _Enc1, _EncStream, FieldData} =
+        nhttp_qpack:encode_field_section(Enc, 0, Headers),
+    iolist_to_binary(FieldData).
+
+-spec encoder_stream([iodata()]) -> binary().
+encoder_stream(Instructions) ->
+    iolist_to_binary([
+        nhttp_qpack_encoder_instruction:encode_set_capacity(?TABLE_CAPACITY)
+        | Instructions
+    ]).
+
+-spec field_section([nhttp_qpack_field_line:representation()]) -> binary().
+field_section(Reps) ->
+    field_section(Reps, 0, 0).
+
+-spec field_section(
+    [nhttp_qpack_field_line:representation()], non_neg_integer(), non_neg_integer()
+) -> binary().
+field_section(Reps, RequiredInsertCount, Base) ->
+    Prefix = nhttp_qpack_field_line:encode_prefix(
+        RequiredInsertCount, Base, ?TABLE_CAPACITY div 32
+    ),
+    Encoded = [nhttp_qpack_field_line:encode_representation(Rep, false) || Rep <- Reps],
+    iolist_to_binary([Prefix, Encoded]).
 
 -spec process_unblocked(
     nhttp_qpack:decoder(),

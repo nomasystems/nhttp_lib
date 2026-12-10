@@ -17,9 +17,8 @@ Run with: rebar3 ct --suite=test/compliance/nhttp_h3_rfc9114_frames_SUITE
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, section_7_2_1_data},
@@ -33,6 +32,12 @@ all() ->
         {group, section_9_extensibility},
         {group, rfc9000_16_varint}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
 
 groups() ->
     [
@@ -90,22 +95,15 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 %%%-----------------------------------------------------------------------------
-%%% §7.2.1 DATA
+%% §7.2.1 DATA
 %%%-----------------------------------------------------------------------------
-
 data_empty_payload(_Config) ->
     Frame = build_frame(16#00, <<>>),
     {ok, {data, <<>>}, <<>>} = nhttp_h3_frame:decode(Frame),
@@ -118,9 +116,8 @@ data_non_empty_payload(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% §7.2.2 HEADERS
+%% §7.2.2 HEADERS
 %%%-----------------------------------------------------------------------------
-
 headers_empty_payload(_Config) ->
     Frame = build_frame(16#01, <<>>),
     {ok, {headers, <<>>}, _} = nhttp_h3_frame:decode(Frame),
@@ -133,34 +130,38 @@ headers_non_empty_payload(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% §7.2.3 CANCEL_PUSH
+%% §7.2.3 CANCEL_PUSH
 %%%-----------------------------------------------------------------------------
-
-cancel_push_single_varint(_Config) ->
-    {ok, Frame} = nhttp_h3_frame:cancel_push(7),
-    {ok, {cancel_push, 7}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
-    ok.
-
 cancel_push_large_varint(_Config) ->
     LargeId = 1 bsl 40,
     {ok, Frame} = nhttp_h3_frame:cancel_push(LargeId),
     {ok, {cancel_push, LargeId}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
     ok.
 
-%%%-----------------------------------------------------------------------------
-%%% §7.2.4 SETTINGS
-%%%-----------------------------------------------------------------------------
+cancel_push_single_varint(_Config) ->
+    {ok, Frame} = nhttp_h3_frame:cancel_push(7),
+    {ok, {cancel_push, 7}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
+    ok.
 
+%%%-----------------------------------------------------------------------------
+%% §7.2.4 SETTINGS
+%%%-----------------------------------------------------------------------------
 settings_empty_payload(_Config) ->
     {ok, Frame} = nhttp_h3_frame:settings(#{}),
     {ok, {settings, #{}}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
     ok.
 
-settings_single_entry(_Config) ->
-    {ok, Frame} = nhttp_h3_frame:settings(#{qpack_max_table_capacity => 4096}),
-    {ok, {settings, Settings}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
-    ?assertEqual(4096, maps:get(qpack_max_table_capacity, Settings)),
-    ok.
+settings_h2_enable_push_forbidden(_Config) ->
+    assert_forbidden_setting(16#02).
+
+settings_h2_initial_window_size_forbidden(_Config) ->
+    assert_forbidden_setting(16#04).
+
+settings_h2_max_concurrent_streams_forbidden(_Config) ->
+    assert_forbidden_setting(16#03).
+
+settings_h2_max_frame_size_forbidden(_Config) ->
+    assert_forbidden_setting(16#05).
 
 settings_multiple_entries(_Config) ->
     {ok, Frame} = nhttp_h3_frame:settings(#{
@@ -174,6 +175,12 @@ settings_multiple_entries(_Config) ->
     ?assertEqual(65536, maps:get(max_field_section_size, Settings)),
     ok.
 
+settings_single_entry(_Config) ->
+    {ok, Frame} = nhttp_h3_frame:settings(#{qpack_max_table_capacity => 4096}),
+    {ok, {settings, Settings}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
+    ?assertEqual(4096, maps:get(qpack_max_table_capacity, Settings)),
+    ok.
+
 settings_unknown_identifier_ignored(_Config) ->
     IdBin = nquic_varint:encode(16#FF),
     ValBin = nquic_varint:encode(42),
@@ -183,22 +190,9 @@ settings_unknown_identifier_ignored(_Config) ->
     ?assertEqual(#{}, Settings),
     ok.
 
-settings_h2_enable_push_forbidden(_Config) ->
-    assert_forbidden_setting(16#02).
-
-settings_h2_max_concurrent_streams_forbidden(_Config) ->
-    assert_forbidden_setting(16#03).
-
-settings_h2_initial_window_size_forbidden(_Config) ->
-    assert_forbidden_setting(16#04).
-
-settings_h2_max_frame_size_forbidden(_Config) ->
-    assert_forbidden_setting(16#05).
-
 %%%-----------------------------------------------------------------------------
-%%% §7.2.5 PUSH_PROMISE
+%% §7.2.5 PUSH_PROMISE
 %%%-----------------------------------------------------------------------------
-
 push_promise_minimal(_Config) ->
     {ok, Frame} = nhttp_h3_frame:push_promise(0, <<>>),
     {ok, {push_promise, 0, <<>>}, _} =
@@ -213,14 +207,8 @@ push_promise_with_field_section(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% §7.2.6 GOAWAY
+%% §7.2.6 GOAWAY
 %%%-----------------------------------------------------------------------------
-
-goaway_zero_id(_Config) ->
-    {ok, Frame} = nhttp_h3_frame:goaway(0),
-    {ok, {goaway, 0}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
-    ok.
-
 goaway_large_id(_Config) ->
     LargeId = 1 bsl 40,
     {ok, Frame} = nhttp_h3_frame:goaway(LargeId),
@@ -234,15 +222,14 @@ goaway_trailing_bytes_is_frame_error(_Config) ->
     {error, h3_frame_error} = nhttp_h3_frame:decode(Frame),
     ok.
 
-%%%-----------------------------------------------------------------------------
-%%% §7.2.7 MAX_PUSH_ID
-%%%-----------------------------------------------------------------------------
-
-max_push_id_zero(_Config) ->
-    {ok, Frame} = nhttp_h3_frame:max_push_id(0),
-    {ok, {max_push_id, 0}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
+goaway_zero_id(_Config) ->
+    {ok, Frame} = nhttp_h3_frame:goaway(0),
+    {ok, {goaway, 0}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
     ok.
 
+%%%-----------------------------------------------------------------------------
+%% §7.2.7 MAX_PUSH_ID
+%%%-----------------------------------------------------------------------------
 max_push_id_large(_Config) ->
     LargeId = 1 bsl 32,
     {ok, Frame} = nhttp_h3_frame:max_push_id(LargeId),
@@ -250,41 +237,43 @@ max_push_id_large(_Config) ->
         nhttp_h3_frame:decode(iolist_to_binary(Frame)),
     ok.
 
-%%%-----------------------------------------------------------------------------
-%%% §7.2.8 Forbidden H2 frame types
-%%%-----------------------------------------------------------------------------
+max_push_id_zero(_Config) ->
+    {ok, Frame} = nhttp_h3_frame:max_push_id(0),
+    {ok, {max_push_id, 0}, _} = nhttp_h3_frame:decode(iolist_to_binary(Frame)),
+    ok.
 
-priority_frame_is_unexpected(_Config) ->
-    assert_forbidden_h2_frame(16#02).
+%%%-----------------------------------------------------------------------------
+%% §7.2.8 FORBIDDEN H2 FRAME TYPES
+%%%-----------------------------------------------------------------------------
+continuation_frame_is_unexpected(_Config) ->
+    assert_forbidden_h2_frame(16#09).
 
 ping_frame_is_unexpected(_Config) ->
     assert_forbidden_h2_frame(16#06).
 
+priority_frame_is_unexpected(_Config) ->
+    assert_forbidden_h2_frame(16#02).
+
 window_update_frame_is_unexpected(_Config) ->
     assert_forbidden_h2_frame(16#08).
 
-continuation_frame_is_unexpected(_Config) ->
-    assert_forbidden_h2_frame(16#09).
-
 %%%-----------------------------------------------------------------------------
-%%% §9 Extensibility
+%% §9 EXTENSIBILITY
 %%%-----------------------------------------------------------------------------
-
-unknown_frame_type_reported_as_unknown(_Config) ->
-    Frame = build_frame(16#7F, <<"payload">>),
-    {ok, {unknown, 16#7F, <<"payload">>}, _} = nhttp_h3_frame:decode(Frame),
-    ok.
-
 grease_frame_reported_as_unknown(_Config) ->
     GreaseType = 16#1F * 3 + 16#21,
     Frame = build_frame(GreaseType, <<>>),
     {ok, {unknown, GreaseType, <<>>}, _} = nhttp_h3_frame:decode(Frame),
     ok.
 
-%%%-----------------------------------------------------------------------------
-%%% RFC 9000 §16 - Variable-Length Integer Encoding
-%%%-----------------------------------------------------------------------------
+unknown_frame_type_reported_as_unknown(_Config) ->
+    Frame = build_frame(16#7F, <<"payload">>),
+    {ok, {unknown, 16#7F, <<"payload">>}, _} = nhttp_h3_frame:decode(Frame),
+    ok.
 
+%%%-----------------------------------------------------------------------------
+%% RFC 9000 §16 - VARIABLE-LENGTH INTEGER ENCODING
+%%%-----------------------------------------------------------------------------
 varint_1_byte_boundary(_Config) ->
     <<0>> = nquic_varint:encode(0),
     {ok, 0, <<>>} = nquic_varint:decode(<<0>>),
@@ -323,15 +312,8 @@ varint_incomplete_returns_more(_Config) ->
     ok.
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
--spec build_frame(non_neg_integer(), binary()) -> binary().
-build_frame(Type, Payload) ->
-    TypeBin = nquic_varint:encode(Type),
-    LenBin = nquic_varint:encode(byte_size(Payload)),
-    iolist_to_binary([TypeBin, LenBin, Payload]).
-
 -spec assert_forbidden_h2_frame(non_neg_integer()) -> ok.
 assert_forbidden_h2_frame(Type) ->
     Frame = build_frame(Type, <<>>),
@@ -346,3 +328,9 @@ assert_forbidden_setting(SettingId) ->
     Frame = build_frame(16#04, Payload),
     {error, h3_settings_error} = nhttp_h3_frame:decode(Frame),
     ok.
+
+-spec build_frame(non_neg_integer(), binary()) -> binary().
+build_frame(Type, Payload) ->
+    TypeBin = nquic_varint:encode(Type),
+    LenBin = nquic_varint:encode(byte_size(Payload)),
+    iolist_to_binary([TypeBin, LenBin, Payload]).

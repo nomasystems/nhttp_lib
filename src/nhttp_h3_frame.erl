@@ -41,8 +41,8 @@ RFC 9114 Section 9.
     decode_error/0,
     decode_result/0,
     frame_type/0,
-    header_result/0,
     h3_settings/0,
+    header_result/0,
     t/0
 ]).
 
@@ -298,31 +298,6 @@ apply_setting(?SETTINGS_ENABLE_CONNECT_PROTOCOL, _Value, _Settings) ->
 apply_setting(_Id, _Value, Settings) ->
     {ok, Settings}.
 
--spec frame_type(non_neg_integer()) -> {ok, frame_type()} | {error, h3_frame_unexpected}.
-frame_type(?FRAME_DATA) ->
-    {ok, data};
-frame_type(?FRAME_HEADERS) ->
-    {ok, headers};
-frame_type(?FRAME_CANCEL_PUSH) ->
-    {ok, cancel_push};
-frame_type(?FRAME_SETTINGS) ->
-    {ok, settings};
-frame_type(?FRAME_PUSH_PROMISE) ->
-    {ok, push_promise};
-frame_type(?FRAME_GOAWAY) ->
-    {ok, goaway};
-frame_type(?FRAME_MAX_PUSH_ID) ->
-    {ok, max_push_id};
-frame_type(Type) when
-    Type =:= ?H2_FRAME_PRIORITY;
-    Type =:= ?H2_FRAME_PING;
-    Type =:= ?H2_FRAME_WINDOW_UPDATE;
-    Type =:= ?H2_FRAME_CONTINUATION
-->
-    {error, h3_frame_unexpected};
-frame_type(Type) ->
-    {ok, {unknown, Type}}.
-
 -spec decode_settings_payload(binary(), h3_settings()) ->
     {ok, h3_settings()} | {error, decode_error()}.
 decode_settings_payload(<<>>, Settings) ->
@@ -367,6 +342,31 @@ encode_setting(_, _, Acc) ->
 -spec encode_settings_payload(h3_settings()) -> iodata().
 encode_settings_payload(Settings) ->
     maps:fold(fun encode_setting/3, [], Settings).
+
+-spec frame_type(non_neg_integer()) -> {ok, frame_type()} | {error, h3_frame_unexpected}.
+frame_type(?FRAME_DATA) ->
+    {ok, data};
+frame_type(?FRAME_HEADERS) ->
+    {ok, headers};
+frame_type(?FRAME_CANCEL_PUSH) ->
+    {ok, cancel_push};
+frame_type(?FRAME_SETTINGS) ->
+    {ok, settings};
+frame_type(?FRAME_PUSH_PROMISE) ->
+    {ok, push_promise};
+frame_type(?FRAME_GOAWAY) ->
+    {ok, goaway};
+frame_type(?FRAME_MAX_PUSH_ID) ->
+    {ok, max_push_id};
+frame_type(Type) when
+    Type =:= ?H2_FRAME_PRIORITY;
+    Type =:= ?H2_FRAME_PING;
+    Type =:= ?H2_FRAME_WINDOW_UPDATE;
+    Type =:= ?H2_FRAME_CONTINUATION
+->
+    {error, h3_frame_unexpected};
+frame_type(Type) ->
+    {ok, {unknown, Type}}.
 
 -spec varint_decode(binary()) -> {ok, non_neg_integer(), binary()} | {error, incomplete_binary}.
 varint_decode(Bin) ->

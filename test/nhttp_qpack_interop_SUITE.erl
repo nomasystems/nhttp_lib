@@ -14,15 +14,23 @@ and full encode-then-decode roundtrips through the interop layer.
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, qif_parsing},
         {group, binary_format},
         {group, full_roundtrip}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -48,38 +56,20 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% QIF PARSING TESTS
+%% QIF PARSING TESTS
 %%%-----------------------------------------------------------------------------
-
 parse_empty(_Config) ->
     {ok, []} = nhttp_qpack_interop:parse_qif(<<>>).
-
-parse_single_section(_Config) ->
-    Qif = <<":method\tGET\n:path\t/\n">>,
-    {ok, Sections} = nhttp_qpack_interop:parse_qif(Qif),
-    ?assertEqual(
-        [[{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]],
-        Sections
-    ).
 
 parse_multiple_sections(_Config) ->
     Qif = <<":method\tGET\n:path\t/\n\n:method\tPOST\n:path\t/form\n">>,
@@ -93,13 +83,21 @@ parse_multiple_sections(_Config) ->
         Section2
     ).
 
-parse_with_comments(_Config) ->
-    Qif = <<"# Request 1\n:method\tGET\n# A comment\n:path\t/\n">>,
-    {ok, [[{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]]} =
-        nhttp_qpack_interop:parse_qif(Qif).
+parse_single_section(_Config) ->
+    Qif = <<":method\tGET\n:path\t/\n">>,
+    {ok, Sections} = nhttp_qpack_interop:parse_qif(Qif),
+    ?assertEqual(
+        [[{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]],
+        Sections
+    ).
 
 parse_skip_malformed_lines(_Config) ->
     Qif = <<"badline\n:method\tGET\nalso bad\n:path\t/\n">>,
+    {ok, [[{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]]} =
+        nhttp_qpack_interop:parse_qif(Qif).
+
+parse_with_comments(_Config) ->
+    Qif = <<"# Request 1\n:method\tGET\n# A comment\n:path\t/\n">>,
     {ok, [[{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]]} =
         nhttp_qpack_interop:parse_qif(Qif).
 
@@ -114,36 +112,8 @@ qif_roundtrip(_Config) ->
     ?assertEqual(Original, Parsed).
 
 %%%-----------------------------------------------------------------------------
-%%% BINARY FORMAT TESTS
+%% BINARY FORMAT TESTS
 %%%-----------------------------------------------------------------------------
-
-encode_static_only(_Config) ->
-    Sections = [
-        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]
-    ],
-    Config = #{max_table_capacity => 0},
-    {ok, IoData} = nhttp_qpack_interop:encode_to_file(
-        Sections, Config
-    ),
-    Bin = iolist_to_binary(IoData),
-    ?assert(byte_size(Bin) > 0),
-    {ok, Decoded} = nhttp_qpack_interop:decode_from_file(
-        Bin, Config
-    ),
-    ?assertEqual(Sections, Decoded).
-
-encode_with_dynamic_table(_Config) ->
-    Sections = [
-        [{<<"x-custom">>, <<"val1">>}],
-        [{<<"x-custom">>, <<"val1">>}]
-    ],
-    Config = #{max_table_capacity => 4096},
-    {ok, IoData} = nhttp_qpack_interop:encode_to_file(
-        Sections, Config
-    ),
-    Bin = iolist_to_binary(IoData),
-    ?assert(byte_size(Bin) > 0).
-
 decode_empty_file(_Config) ->
     {ok, []} = nhttp_qpack_interop:decode_from_file(<<>>, #{}).
 
@@ -175,18 +145,36 @@ decode_multiple_blocks(_Config) ->
     ),
     ?assertEqual([[{<<"x-test">>, <<"hello">>}]], Decoded).
 
-%%%-----------------------------------------------------------------------------
-%%% FULL ROUNDTRIP TESTS
-%%%-----------------------------------------------------------------------------
-
-roundtrip_static_headers(_Config) ->
+encode_static_only(_Config) ->
     Sections = [
-        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}],
-        [{<<":method">>, <<"POST">>}, {<<":path">>, <<"/api">>}]
+        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}]
     ],
     Config = #{max_table_capacity => 0},
-    roundtrip_interop(Sections, Config).
+    {ok, IoData} = nhttp_qpack_interop:encode_to_file(
+        Sections, Config
+    ),
+    Bin = iolist_to_binary(IoData),
+    ?assert(byte_size(Bin) > 0),
+    {ok, Decoded} = nhttp_qpack_interop:decode_from_file(
+        Bin, Config
+    ),
+    ?assertEqual(Sections, Decoded).
 
+encode_with_dynamic_table(_Config) ->
+    Sections = [
+        [{<<"x-custom">>, <<"val1">>}],
+        [{<<"x-custom">>, <<"val1">>}]
+    ],
+    Config = #{max_table_capacity => 4096},
+    {ok, IoData} = nhttp_qpack_interop:encode_to_file(
+        Sections, Config
+    ),
+    Bin = iolist_to_binary(IoData),
+    ?assert(byte_size(Bin) > 0).
+
+%%%-----------------------------------------------------------------------------
+%% FULL ROUNDTRIP TESTS
+%%%-----------------------------------------------------------------------------
 roundtrip_dynamic_headers(_Config) ->
     Sections = [
         [
@@ -199,6 +187,17 @@ roundtrip_dynamic_headers(_Config) ->
         ]
     ],
     Config = #{max_table_capacity => 4096},
+    roundtrip_interop(Sections, Config).
+
+roundtrip_huffman(_Config) ->
+    Sections = [
+        [
+            {<<":method">>, <<"GET">>},
+            {<<":path">>, <<"/">>},
+            {<<"accept">>, <<"text/html">>}
+        ]
+    ],
+    Config = #{max_table_capacity => 4096, huffman => true},
     roundtrip_interop(Sections, Config).
 
 roundtrip_multiple_sections(_Config) ->
@@ -226,21 +225,17 @@ roundtrip_multiple_sections(_Config) ->
     Config = #{max_table_capacity => 4096},
     roundtrip_interop(Sections, Config).
 
-roundtrip_huffman(_Config) ->
+roundtrip_static_headers(_Config) ->
     Sections = [
-        [
-            {<<":method">>, <<"GET">>},
-            {<<":path">>, <<"/">>},
-            {<<"accept">>, <<"text/html">>}
-        ]
+        [{<<":method">>, <<"GET">>}, {<<":path">>, <<"/">>}],
+        [{<<":method">>, <<"POST">>}, {<<":path">>, <<"/api">>}]
     ],
-    Config = #{max_table_capacity => 4096, huffman => true},
+    Config = #{max_table_capacity => 0},
     roundtrip_interop(Sections, Config).
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
 -spec roundtrip_interop(
     nhttp_qpack_interop:qif(), nhttp_qpack_interop:interop_config()
 ) -> ok.

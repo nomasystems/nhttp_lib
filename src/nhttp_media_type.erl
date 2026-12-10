@@ -184,18 +184,6 @@ skip_ows(<<$\s, Rest/binary>>) -> skip_ows(Rest);
 skip_ows(<<$\t, Rest/binary>>) -> skip_ows(Rest);
 skip_ows(Bin) -> Bin.
 
--spec token_parameters(binary()) -> {ok, binary(), [{binary(), binary(), mark()}]} | error.
-token_parameters(Bin) ->
-    maybe
-        {ok, Token, Rest} ?= token(Bin),
-        {ok, Params} ?= params(Rest, []),
-        {ok, nhttp_headers:lower_field_name(Token), Params}
-    end.
-
--spec unmark([{binary(), binary(), mark()}]) -> [{binary(), binary()}].
-unmark(Params) ->
-    [{Name, Value} || {Name, Value, _Mark} <- Params].
-
 -spec token(binary()) -> {ok, binary(), binary()} | error.
 token(Bin) ->
     token(Bin, binary:match(Bin, nhttp_headers:non_tchar_pattern())).
@@ -210,3 +198,15 @@ token(_Bin, {0, 1}) ->
 token(Bin, {Len, 1}) ->
     <<Token:Len/binary, Rest/binary>> = Bin,
     {ok, Token, Rest}.
+
+-spec token_parameters(binary()) -> {ok, binary(), [{binary(), binary(), mark()}]} | error.
+token_parameters(Bin) ->
+    maybe
+        {ok, Token, Rest} ?= token(Bin),
+        {ok, Params} ?= params(Rest, []),
+        {ok, nhttp_headers:lower_field_name(Token), Params}
+    end.
+
+-spec unmark([{binary(), binary(), mark()}]) -> [{binary(), binary()}].
+unmark(Params) ->
+    [{Name, Value} || {Name, Value, _Mark} <- Params].

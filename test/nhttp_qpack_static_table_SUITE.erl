@@ -9,15 +9,23 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, lookup},
         {group, reverse_lookup},
         {group, persistent_term_caching}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -44,30 +52,46 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% LOOKUP TESTS
+%% LOOKUP TESTS
 %%%-----------------------------------------------------------------------------
+all_entries_valid(_Config) ->
+    lists:foreach(
+        fun(Index) ->
+            Result = nhttp_qpack_static_table:lookup(Index),
+            ?assertMatch({ok, {_, _}}, Result)
+        end,
+        lists:seq(0, 98)
+    ).
 
-table_size(_Config) ->
-    ?assertEqual(99, nhttp_qpack_static_table:size()).
+boundary_indices(_Config) ->
+    ?assertMatch(
+        {ok, {_, _}},
+        nhttp_qpack_static_table:lookup(0)
+    ),
+    ?assertMatch(
+        {ok, {_, _}},
+        nhttp_qpack_static_table:lookup(98)
+    ).
+
+invalid_index(_Config) ->
+    ?assertEqual(
+        {error, bad_index},
+        nhttp_qpack_static_table:lookup(99)
+    ),
+    ?assertEqual(
+        {error, bad_index},
+        nhttp_qpack_static_table:lookup(1000)
+    ).
 
 known_entries(_Config) ->
     ?assertEqual(
@@ -103,49 +127,16 @@ known_entries(_Config) ->
         nhttp_qpack_static_table:lookup(98)
     ).
 
-all_entries_valid(_Config) ->
-    lists:foreach(
-        fun(Index) ->
-            Result = nhttp_qpack_static_table:lookup(Index),
-            ?assertMatch({ok, {_, _}}, Result)
-        end,
-        lists:seq(0, 98)
-    ).
-
-boundary_indices(_Config) ->
-    ?assertMatch(
-        {ok, {_, _}},
-        nhttp_qpack_static_table:lookup(0)
-    ),
-    ?assertMatch(
-        {ok, {_, _}},
-        nhttp_qpack_static_table:lookup(98)
-    ).
-
-invalid_index(_Config) ->
-    ?assertEqual(
-        {error, bad_index},
-        nhttp_qpack_static_table:lookup(99)
-    ),
-    ?assertEqual(
-        {error, bad_index},
-        nhttp_qpack_static_table:lookup(1000)
-    ).
+table_size(_Config) ->
+    ?assertEqual(99, nhttp_qpack_static_table:size()).
 
 %%%-----------------------------------------------------------------------------
-%%% REVERSE LOOKUP TESTS
+%% REVERSE LOOKUP TESTS
 %%%-----------------------------------------------------------------------------
-
 find_name_exact(_Config) ->
     ?assertEqual(
         {ok, 15},
         nhttp_qpack_static_table:find_name(<<":method">>)
-    ).
-
-find_name_status(_Config) ->
-    ?assertEqual(
-        {ok, 24},
-        nhttp_qpack_static_table:find_name(<<":status">>)
     ).
 
 find_name_missing(_Config) ->
@@ -154,19 +145,25 @@ find_name_missing(_Config) ->
         nhttp_qpack_static_table:find_name(<<"x-custom-header">>)
     ).
 
+find_name_status(_Config) ->
+    ?assertEqual(
+        {ok, 24},
+        nhttp_qpack_static_table:find_name(<<":status">>)
+    ).
+
+find_name_value_content_type(_Config) ->
+    ?assertEqual(
+        {ok, 46},
+        nhttp_qpack_static_table:find_name_value(
+            <<"content-type">>, <<"application/json">>
+        )
+    ).
+
 find_name_value_exact(_Config) ->
     ?assertEqual(
         {ok, 17},
         nhttp_qpack_static_table:find_name_value(
             <<":method">>, <<"GET">>
-        )
-    ).
-
-find_name_value_name_only(_Config) ->
-    ?assertEqual(
-        {name, 15},
-        nhttp_qpack_static_table:find_name_value(
-            <<":method">>, <<"PATCH">>
         )
     ).
 
@@ -178,31 +175,23 @@ find_name_value_missing(_Config) ->
         )
     ).
 
-find_name_value_content_type(_Config) ->
+find_name_value_name_only(_Config) ->
     ?assertEqual(
-        {ok, 46},
+        {name, 15},
         nhttp_qpack_static_table:find_name_value(
-            <<"content-type">>, <<"application/json">>
+            <<":method">>, <<"PATCH">>
         )
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% PERSISTENT TERM CACHING TESTS
+%% PERSISTENT TERM CACHING TESTS
 %%%-----------------------------------------------------------------------------
-
 cache_is_populated(_Config) ->
     _ = nhttp_qpack_static_table:find_name(<<":method">>),
     NameIndex = persistent_term:get(
         {nhttp_qpack_static_table, name_index}
     ),
     ?assert(is_map(NameIndex)).
-
-cache_populated_before_first_call(_Config) ->
-    NameIndex = persistent_term:get({nhttp_qpack_static_table, name_index}),
-    FullIndex = persistent_term:get({nhttp_qpack_static_table, full_index}),
-    ?assert(is_map(NameIndex)),
-    ?assert(is_map(FullIndex)),
-    ?assertMatch(#{<<":method">> := _}, NameIndex).
 
 cache_populated_after_purge_and_reload(_Config) ->
     persistent_term:erase({nhttp_qpack_static_table, name_index}),
@@ -211,3 +200,10 @@ cache_populated_after_purge_and_reload(_Config) ->
     {module, nhttp_qpack_static_table} = code:load_file(nhttp_qpack_static_table),
     ?assert(is_map(persistent_term:get({nhttp_qpack_static_table, name_index}))),
     ?assert(is_map(persistent_term:get({nhttp_qpack_static_table, full_index}))).
+
+cache_populated_before_first_call(_Config) ->
+    NameIndex = persistent_term:get({nhttp_qpack_static_table, name_index}),
+    FullIndex = persistent_term:get({nhttp_qpack_static_table, full_index}),
+    ?assert(is_map(NameIndex)),
+    ?assert(is_map(FullIndex)),
+    ?assertMatch(#{<<":method">> := _}, NameIndex).

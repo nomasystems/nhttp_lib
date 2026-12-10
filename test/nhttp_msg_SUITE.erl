@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, is_digits},
@@ -158,15 +157,14 @@ groups() ->
     ].
 
 %%%-----------------------------------------------------------------------------
-%%% is_digits
+%% IS_DIGITS
 %%%-----------------------------------------------------------------------------
-
-is_digits_empty_is_true(_Config) ->
-    ?assert(nhttp_msg:is_digits(<<>>)).
-
 is_digits_all_digits(_Config) ->
     ?assert(nhttp_msg:is_digits(<<"0">>)),
     ?assert(nhttp_msg:is_digits(<<"1234567890">>)).
+
+is_digits_empty_is_true(_Config) ->
+    ?assert(nhttp_msg:is_digits(<<>>)).
 
 is_digits_rejects_letters(_Config) ->
     ?assertNot(nhttp_msg:is_digits(<<"12a">>)),
@@ -180,52 +178,40 @@ is_digits_rejects_space(_Config) ->
     ?assertNot(nhttp_msg:is_digits(<<" 1">>)).
 
 %%%-----------------------------------------------------------------------------
-%%% parse_content_length
+%% PARSE_CONTENT_LENGTH
 %%%-----------------------------------------------------------------------------
-
-parse_cl_empty_is_undefined(_Config) ->
-    ?assertEqual(undefined, nhttp_msg:parse_content_length(<<>>)).
-
 parse_cl_decimal(_Config) ->
     ?assertEqual(0, nhttp_msg:parse_content_length(<<"0">>)),
     ?assertEqual(1, nhttp_msg:parse_content_length(<<"1">>)),
     ?assertEqual(1234567890, nhttp_msg:parse_content_length(<<"1234567890">>)).
 
-parse_cl_zero(_Config) ->
-    ?assertEqual(0, nhttp_msg:parse_content_length(<<"00">>)).
+parse_cl_empty_is_undefined(_Config) ->
+    ?assertEqual(undefined, nhttp_msg:parse_content_length(<<>>)).
+
+parse_cl_negative_undefined(_Config) ->
+    ?assertEqual(undefined, nhttp_msg:parse_content_length(<<"-1">>)).
 
 parse_cl_non_digits_undefined(_Config) ->
     ?assertEqual(undefined, nhttp_msg:parse_content_length(<<"abc">>)),
     ?assertEqual(undefined, nhttp_msg:parse_content_length(<<"1.5">>)),
     ?assertEqual(undefined, nhttp_msg:parse_content_length(<<"+1">>)).
 
-parse_cl_negative_undefined(_Config) ->
-    ?assertEqual(undefined, nhttp_msg:parse_content_length(<<"-1">>)).
-
 parse_cl_with_space_undefined(_Config) ->
     ?assertEqual(undefined, nhttp_msg:parse_content_length(<<" 1">>)),
     ?assertEqual(undefined, nhttp_msg:parse_content_length(<<"1 ">>)).
 
-%%%-----------------------------------------------------------------------------
-%%% extract_content_length
-%%%-----------------------------------------------------------------------------
+parse_cl_zero(_Config) ->
+    ?assertEqual(0, nhttp_msg:parse_content_length(<<"00">>)).
 
+%%%-----------------------------------------------------------------------------
+%% EXTRACT_CONTENT_LENGTH
+%%%-----------------------------------------------------------------------------
 extract_cl_absent(_Config) ->
     ?assertEqual(undefined, nhttp_msg:extract_content_length([])),
     ?assertEqual(
         undefined,
         nhttp_msg:extract_content_length([{<<"x-foo">>, <<"bar">>}])
     ).
-
-extract_cl_present_binary(_Config) ->
-    ?assertEqual(
-        42,
-        nhttp_msg:extract_content_length([{<<"content-length">>, <<"42">>}])
-    ).
-
-extract_cl_skips_non_binary_value(_Config) ->
-    Headers = [{<<"content-length">>, not_a_binary}, {<<"x-foo">>, <<"bar">>}],
-    ?assertEqual(undefined, nhttp_msg:extract_content_length(Headers)).
 
 extract_cl_first_match_wins(_Config) ->
     Headers = [
@@ -239,23 +225,22 @@ extract_cl_non_digit_value_undefined(_Config) ->
     Headers = [{<<"content-length">>, <<"abc">>}],
     ?assertEqual(undefined, nhttp_msg:extract_content_length(Headers)).
 
-%%%-----------------------------------------------------------------------------
-%%% validate_content_length
-%%%-----------------------------------------------------------------------------
+extract_cl_present_binary(_Config) ->
+    ?assertEqual(
+        42,
+        nhttp_msg:extract_content_length([{<<"content-length">>, <<"42">>}])
+    ).
 
-vcl_undefined_always_ok(_Config) ->
-    ?assertEqual(ok, nhttp_msg:validate_content_length(undefined, 0, fin)),
-    ?assertEqual(ok, nhttp_msg:validate_content_length(undefined, 99, nofin)).
+extract_cl_skips_non_binary_value(_Config) ->
+    Headers = [{<<"content-length">>, not_a_binary}, {<<"x-foo">>, <<"bar">>}],
+    ?assertEqual(undefined, nhttp_msg:extract_content_length(Headers)).
 
+%%%-----------------------------------------------------------------------------
+%% VALIDATE_CONTENT_LENGTH
+%%%-----------------------------------------------------------------------------
 vcl_fin_match_ok(_Config) ->
     ?assertEqual(ok, nhttp_msg:validate_content_length(0, 0, fin)),
     ?assertEqual(ok, nhttp_msg:validate_content_length(42, 42, fin)).
-
-vcl_fin_mismatch_short(_Config) ->
-    ?assertEqual(
-        {error, content_length_mismatch},
-        nhttp_msg:validate_content_length(42, 41, fin)
-    ).
 
 vcl_fin_mismatch_long(_Config) ->
     ?assertEqual(
@@ -263,9 +248,11 @@ vcl_fin_mismatch_long(_Config) ->
         nhttp_msg:validate_content_length(42, 43, fin)
     ).
 
-vcl_nofin_under_ok(_Config) ->
-    ?assertEqual(ok, nhttp_msg:validate_content_length(42, 0, nofin)),
-    ?assertEqual(ok, nhttp_msg:validate_content_length(42, 41, nofin)).
+vcl_fin_mismatch_short(_Config) ->
+    ?assertEqual(
+        {error, content_length_mismatch},
+        nhttp_msg:validate_content_length(42, 41, fin)
+    ).
 
 vcl_nofin_equal_ok(_Config) ->
     ?assertEqual(ok, nhttp_msg:validate_content_length(42, 42, nofin)).
@@ -276,20 +263,17 @@ vcl_nofin_over_mismatch(_Config) ->
         nhttp_msg:validate_content_length(42, 43, nofin)
     ).
 
+vcl_nofin_under_ok(_Config) ->
+    ?assertEqual(ok, nhttp_msg:validate_content_length(42, 0, nofin)),
+    ?assertEqual(ok, nhttp_msg:validate_content_length(42, 41, nofin)).
+
+vcl_undefined_always_ok(_Config) ->
+    ?assertEqual(ok, nhttp_msg:validate_content_length(undefined, 0, fin)),
+    ?assertEqual(ok, nhttp_msg:validate_content_length(undefined, 99, nofin)).
+
 %%%-----------------------------------------------------------------------------
-%%% host_header_or_empty
+%% HOST_HEADER_OR_EMPTY
 %%%-----------------------------------------------------------------------------
-
-host_present(_Config) ->
-    ?assertEqual(
-        <<"example.com">>,
-        nhttp_msg:host_header_or_empty([{<<"host">>, <<"example.com">>}])
-    ).
-
-host_missing(_Config) ->
-    ?assertEqual(<<>>, nhttp_msg:host_header_or_empty([])),
-    ?assertEqual(<<>>, nhttp_msg:host_header_or_empty([{<<"x-foo">>, <<"bar">>}])).
-
 host_first_match_wins(_Config) ->
     Headers = [
         {<<"host">>, <<"first.example">>},
@@ -297,21 +281,21 @@ host_first_match_wins(_Config) ->
     ],
     ?assertEqual(<<"first.example">>, nhttp_msg:host_header_or_empty(Headers)).
 
-%%%-----------------------------------------------------------------------------
-%%% validate_trailers
-%%%-----------------------------------------------------------------------------
+host_missing(_Config) ->
+    ?assertEqual(<<>>, nhttp_msg:host_header_or_empty([])),
+    ?assertEqual(<<>>, nhttp_msg:host_header_or_empty([{<<"x-foo">>, <<"bar">>}])).
 
+host_present(_Config) ->
+    ?assertEqual(
+        <<"example.com">>,
+        nhttp_msg:host_header_or_empty([{<<"host">>, <<"example.com">>}])
+    ).
+
+%%%-----------------------------------------------------------------------------
+%% VALIDATE_TRAILERS
+%%%-----------------------------------------------------------------------------
 trailers_empty_ok(_Config) ->
     ?assertEqual(ok, nhttp_msg:validate_trailers([])).
-
-trailers_regular_only_ok(_Config) ->
-    ?assertEqual(
-        ok,
-        nhttp_msg:validate_trailers([
-            {<<"x-foo">>, <<"bar">>},
-            {<<"x-baz">>, <<"qux">>}
-        ])
-    ).
 
 trailers_pseudo_first(_Config) ->
     ?assertEqual(
@@ -329,6 +313,15 @@ trailers_pseudo_middle(_Config) ->
         ])
     ).
 
+trailers_regular_only_ok(_Config) ->
+    ?assertEqual(
+        ok,
+        nhttp_msg:validate_trailers([
+            {<<"x-foo">>, <<"bar">>},
+            {<<"x-baz">>, <<"qux">>}
+        ])
+    ).
+
 trailers_status_pseudo_rejected(_Config) ->
     ?assertEqual(
         {error, pseudo_in_trailers},
@@ -336,9 +329,8 @@ trailers_status_pseudo_rejected(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% extract_request_pseudo
+%% EXTRACT_REQUEST_PSEUDO
 %%%-----------------------------------------------------------------------------
-
 erp_empty_defaults(_Config) ->
     ?assertEqual(
         {undefined, <<>>, http, <<>>, undefined, []},
@@ -358,16 +350,17 @@ erp_full_pseudo_set(_Config) ->
         nhttp_msg:extract_request_pseudo(Headers)
     ).
 
-erp_unknown_pseudo_dropped(_Config) ->
+erp_method_decoded_to_atom(_Config) ->
+    Headers = [{<<":method">>, <<"DELETE">>}],
+    {delete, _, _, _, _, _} = nhttp_msg:extract_request_pseudo(Headers).
+
+erp_pseudo_after_regular(_Config) ->
     Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":bogus">>, <<"x">>},
-        {<<"x-foo">>, <<"bar">>}
+        {<<"x-a">>, <<"1">>},
+        {<<":method">>, <<"GET">>}
     ],
-    {Method, _Path, _Scheme, _Auth, _CProt, Filtered} =
-        nhttp_msg:extract_request_pseudo(Headers),
-    ?assertEqual(get, Method),
-    ?assertEqual([{<<"x-foo">>, <<"bar">>}], Filtered).
+    {Method, _, _, _, _, _} = nhttp_msg:extract_request_pseudo(Headers),
+    ?assertEqual(get, Method).
 
 erp_regular_order_preserved(_Config) ->
     Headers = [
@@ -387,114 +380,20 @@ erp_regular_order_preserved(_Config) ->
         Filtered
     ).
 
-erp_pseudo_after_regular(_Config) ->
+erp_unknown_pseudo_dropped(_Config) ->
     Headers = [
-        {<<"x-a">>, <<"1">>},
-        {<<":method">>, <<"GET">>}
-    ],
-    {Method, _, _, _, _, _} = nhttp_msg:extract_request_pseudo(Headers),
-    ?assertEqual(get, Method).
-
-erp_method_decoded_to_atom(_Config) ->
-    Headers = [{<<":method">>, <<"DELETE">>}],
-    {delete, _, _, _, _, _} = nhttp_msg:extract_request_pseudo(Headers).
-
-%%%-----------------------------------------------------------------------------
-%%% extract_response_pseudo
-%%%-----------------------------------------------------------------------------
-
-rsp_empty_is_missing_status(_Config) ->
-    ?assertEqual({error, missing_status}, nhttp_msg:extract_response_pseudo([])).
-
-rsp_status_parsed(_Config) ->
-    ?assertEqual(
-        {ok, {200, []}},
-        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"200">>}])
-    ).
-
-rsp_unknown_pseudo_dropped(_Config) ->
-    Headers = [
-        {<<":status">>, <<"404">>},
+        {<<":method">>, <<"GET">>},
         {<<":bogus">>, <<"x">>},
         {<<"x-foo">>, <<"bar">>}
     ],
-    ?assertEqual(
-        {ok, {404, [{<<"x-foo">>, <<"bar">>}]}},
-        nhttp_msg:extract_response_pseudo(Headers)
-    ).
+    {Method, _Path, _Scheme, _Auth, _CProt, Filtered} =
+        nhttp_msg:extract_request_pseudo(Headers),
+    ?assertEqual(get, Method),
+    ?assertEqual([{<<"x-foo">>, <<"bar">>}], Filtered).
 
-rsp_regular_order_preserved(_Config) ->
-    Headers = [
-        {<<"x-a">>, <<"1">>},
-        {<<":status">>, <<"200">>},
-        {<<"x-b">>, <<"2">>}
-    ],
-    ?assertEqual(
-        {ok, {200, [{<<"x-a">>, <<"1">>}, {<<"x-b">>, <<"2">>}]}},
-        nhttp_msg:extract_response_pseudo(Headers)
-    ).
-
-%% RFC 9113 Section 8.3.2 and RFC 9114 Section 4.3.2: `:status` is a
-%% string of three digits. RFC 9110 Section 15.1: the first digit
-%% selects one of exactly five classes.
-
-rsp_non_numeric_rejected(_Config) ->
-    ?assertEqual(
-        {error, invalid_status},
-        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"abc">>}])
-    ).
-
-rsp_empty_value_rejected(_Config) ->
-    ?assertEqual(
-        {error, invalid_status},
-        nhttp_msg:extract_response_pseudo([{<<":status">>, <<>>}])
-    ).
-
-rsp_two_digits_rejected(_Config) ->
-    ?assertEqual(
-        {error, invalid_status},
-        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"20">>}])
-    ).
-
-rsp_four_digits_rejected(_Config) ->
-    ?assertEqual(
-        {error, invalid_status},
-        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"2000">>}])
-    ).
-
-rsp_signed_rejected(_Config) ->
-    lists:foreach(
-        fun(V) ->
-            ?assertEqual(
-                {error, invalid_status},
-                nhttp_msg:extract_response_pseudo([{<<":status">>, V}])
-            )
-        end,
-        [<<"+200">>, <<"-200">>, <<"+20">>, <<"-20">>]
-    ).
-
-rsp_leading_space_rejected(_Config) ->
-    lists:foreach(
-        fun(V) ->
-            ?assertEqual(
-                {error, invalid_status},
-                nhttp_msg:extract_response_pseudo([{<<":status">>, V}])
-            )
-        end,
-        [<<" 200">>, <<"200 ">>, <<"2 0">>]
-    ).
-
-rsp_class_out_of_range_rejected(_Config) ->
-    lists:foreach(
-        fun(V) ->
-            ?assertEqual(
-                {error, invalid_status},
-                nhttp_msg:extract_response_pseudo([{<<":status">>, V}])
-            )
-        end,
-        [<<"000">>, <<"099">>, <<"600">>, <<"999">>]
-    ).
-
+%%%-----------------------------------------------------------------------------
+%% EXTRACT_RESPONSE_PSEUDO
+%%%-----------------------------------------------------------------------------
 rsp_class_boundaries_parsed(_Config) ->
     lists:foreach(
         fun({V, Expected}) ->
@@ -510,6 +409,43 @@ rsp_class_boundaries_parsed(_Config) ->
             {<<"500">>, 500},
             {<<"599">>, 599}
         ]
+    ).
+
+rsp_class_out_of_range_rejected(_Config) ->
+    lists:foreach(
+        fun(V) ->
+            ?assertEqual(
+                {error, invalid_status},
+                nhttp_msg:extract_response_pseudo([{<<":status">>, V}])
+            )
+        end,
+        [<<"000">>, <<"099">>, <<"600">>, <<"999">>]
+    ).
+
+rsp_empty_is_missing_status(_Config) ->
+    ?assertEqual({error, missing_status}, nhttp_msg:extract_response_pseudo([])).
+
+rsp_empty_value_rejected(_Config) ->
+    ?assertEqual(
+        {error, invalid_status},
+        nhttp_msg:extract_response_pseudo([{<<":status">>, <<>>}])
+    ).
+
+rsp_four_digits_rejected(_Config) ->
+    ?assertEqual(
+        {error, invalid_status},
+        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"2000">>}])
+    ).
+
+rsp_leading_space_rejected(_Config) ->
+    lists:foreach(
+        fun(V) ->
+            ?assertEqual(
+                {error, invalid_status},
+                nhttp_msg:extract_response_pseudo([{<<":status">>, V}])
+            )
+        end,
+        [<<" 200">>, <<"200 ">>, <<"2 0">>]
     ).
 
 rsp_never_raises_on_arbitrary_value(_Config) ->
@@ -534,10 +470,65 @@ rsp_never_raises_on_arbitrary_value(_Config) ->
         Values
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% validate_wire_scheme
-%%%-----------------------------------------------------------------------------
+-doc """
+RFC 9113 Section 8.3.2 and RFC 9114 Section 4.3.2: `:status` is a
+string of three digits. RFC 9110 Section 15.1: the first digit
+selects one of exactly five classes.
+""".
+rsp_non_numeric_rejected(_Config) ->
+    ?assertEqual(
+        {error, invalid_status},
+        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"abc">>}])
+    ).
 
+rsp_regular_order_preserved(_Config) ->
+    Headers = [
+        {<<"x-a">>, <<"1">>},
+        {<<":status">>, <<"200">>},
+        {<<"x-b">>, <<"2">>}
+    ],
+    ?assertEqual(
+        {ok, {200, [{<<"x-a">>, <<"1">>}, {<<"x-b">>, <<"2">>}]}},
+        nhttp_msg:extract_response_pseudo(Headers)
+    ).
+
+rsp_signed_rejected(_Config) ->
+    lists:foreach(
+        fun(V) ->
+            ?assertEqual(
+                {error, invalid_status},
+                nhttp_msg:extract_response_pseudo([{<<":status">>, V}])
+            )
+        end,
+        [<<"+200">>, <<"-200">>, <<"+20">>, <<"-20">>]
+    ).
+
+rsp_status_parsed(_Config) ->
+    ?assertEqual(
+        {ok, {200, []}},
+        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"200">>}])
+    ).
+
+rsp_two_digits_rejected(_Config) ->
+    ?assertEqual(
+        {error, invalid_status},
+        nhttp_msg:extract_response_pseudo([{<<":status">>, <<"20">>}])
+    ).
+
+rsp_unknown_pseudo_dropped(_Config) ->
+    Headers = [
+        {<<":status">>, <<"404">>},
+        {<<":bogus">>, <<"x">>},
+        {<<"x-foo">>, <<"bar">>}
+    ],
+    ?assertEqual(
+        {ok, {404, [{<<"x-foo">>, <<"bar">>}]}},
+        nhttp_msg:extract_response_pseudo(Headers)
+    ).
+
+%%%-----------------------------------------------------------------------------
+%% VALIDATE_WIRE_SCHEME
+%%%-----------------------------------------------------------------------------
 vws_http_ok(_Config) ->
     ?assertEqual(ok, nhttp_msg:validate_wire_scheme(<<"http">>)).
 
@@ -557,23 +548,22 @@ vws_uppercase_rejected(_Config) ->
     ?assertEqual({error, protocol_error}, nhttp_msg:validate_wire_scheme(<<"HTTPS">>)).
 
 %%%-----------------------------------------------------------------------------
-%%% check_authority_host_match
+%% CHECK_AUTHORITY_HOST_MATCH
 %%%-----------------------------------------------------------------------------
-
-cahm_both_undefined_ok(_Config) ->
-    ?assertEqual(ok, nhttp_msg:check_authority_host_match(undefined, undefined)).
-
 cahm_authority_undefined_ok(_Config) ->
     ?assertEqual(ok, nhttp_msg:check_authority_host_match(undefined, <<"a">>)).
 
-cahm_host_undefined_ok(_Config) ->
-    ?assertEqual(ok, nhttp_msg:check_authority_host_match(<<"a">>, undefined)).
+cahm_both_undefined_ok(_Config) ->
+    ?assertEqual(ok, nhttp_msg:check_authority_host_match(undefined, undefined)).
 
 cahm_equal_ok(_Config) ->
     ?assertEqual(
         ok,
         nhttp_msg:check_authority_host_match(<<"example.com">>, <<"example.com">>)
     ).
+
+cahm_host_undefined_ok(_Config) ->
+    ?assertEqual(ok, nhttp_msg:check_authority_host_match(<<"a">>, undefined)).
 
 cahm_mismatch_rejected(_Config) ->
     ?assertEqual(
@@ -582,8 +572,40 @@ cahm_mismatch_rejected(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% build_request
+%% BUILD_REQUEST
 %%%-----------------------------------------------------------------------------
+br_authority_fallback_to_host(_Config) ->
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":path">>, <<"/">>},
+        {<<"host">>, <<"example.com">>}
+    ],
+    Req = nhttp_msg:build_request(http2, undefined, Headers),
+    ?assertEqual(<<"example.com">>, maps:get(authority, Req)),
+    ?assertEqual([{<<"host">>, <<"example.com">>}], maps:get(headers, Req)).
+
+br_authority_preferred_over_host(_Config) ->
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":authority">>, <<"primary.example">>},
+        {<<":path">>, <<"/">>},
+        {<<"host">>, <<"secondary.example">>}
+    ],
+    Req = nhttp_msg:build_request(http3, undefined, Headers),
+    ?assertEqual(<<"primary.example">>, maps:get(authority, Req)).
+
+br_connect_protocol_added(_Config) ->
+    Headers = [
+        {<<":method">>, <<"CONNECT">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":authority">>, <<"example.com">>},
+        {<<":path">>, <<"/">>},
+        {<<":protocol">>, <<"websocket">>}
+    ],
+    Req = nhttp_msg:build_request(http2, undefined, Headers),
+    ?assertEqual(<<"websocket">>, maps:get(connect_protocol, Req)).
 
 br_h2_minimal(_Config) ->
     Headers = [
@@ -612,28 +634,6 @@ br_h3_minimal(_Config) ->
     Req = nhttp_msg:build_request(http3, undefined, Headers),
     ?assertEqual(http3, maps:get(version, Req)).
 
-br_authority_fallback_to_host(_Config) ->
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"https">>},
-        {<<":path">>, <<"/">>},
-        {<<"host">>, <<"example.com">>}
-    ],
-    Req = nhttp_msg:build_request(http2, undefined, Headers),
-    ?assertEqual(<<"example.com">>, maps:get(authority, Req)),
-    ?assertEqual([{<<"host">>, <<"example.com">>}], maps:get(headers, Req)).
-
-br_authority_preferred_over_host(_Config) ->
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"https">>},
-        {<<":authority">>, <<"primary.example">>},
-        {<<":path">>, <<"/">>},
-        {<<"host">>, <<"secondary.example">>}
-    ],
-    Req = nhttp_msg:build_request(http3, undefined, Headers),
-    ?assertEqual(<<"primary.example">>, maps:get(authority, Req)).
-
 br_peer_added_when_defined(_Config) ->
     Headers = [
         {<<":method">>, <<"GET">>},
@@ -655,17 +655,6 @@ br_peer_omitted_when_undefined(_Config) ->
     Req = nhttp_msg:build_request(http2, undefined, Headers),
     ?assertNot(maps:is_key(peer, Req)).
 
-br_connect_protocol_added(_Config) ->
-    Headers = [
-        {<<":method">>, <<"CONNECT">>},
-        {<<":scheme">>, <<"https">>},
-        {<<":authority">>, <<"example.com">>},
-        {<<":path">>, <<"/">>},
-        {<<":protocol">>, <<"websocket">>}
-    ],
-    Req = nhttp_msg:build_request(http2, undefined, Headers),
-    ?assertEqual(<<"websocket">>, maps:get(connect_protocol, Req)).
-
 br_unknown_pseudo_dropped(_Config) ->
     Headers = [
         {<<":method">>, <<"GET">>},
@@ -679,9 +668,8 @@ br_unknown_pseudo_dropped(_Config) ->
     ?assertEqual([{<<"x-foo">>, <<"bar">>}], maps:get(headers, Req)).
 
 %%%-----------------------------------------------------------------------------
-%%% build_response
+%% BUILD_RESPONSE
 %%%-----------------------------------------------------------------------------
-
 brsp_h2(_Config) ->
     {ok, Resp} = nhttp_msg:build_response(http2, [{<<":status">>, <<"200">>}]),
     ?assertEqual(200, maps:get(status, Resp)),
@@ -693,14 +681,6 @@ brsp_h3(_Config) ->
     {ok, Resp} = nhttp_msg:build_response(http3, [{<<":status">>, <<"204">>}]),
     ?assertEqual(204, maps:get(status, Resp)),
     ?assertEqual(http3, maps:get(version, Resp)).
-
-brsp_status_and_filtered_headers(_Config) ->
-    {ok, Resp} = nhttp_msg:build_response(http2, [
-        {<<":status">>, <<"301">>},
-        {<<"location">>, <<"/elsewhere">>}
-    ]),
-    ?assertEqual(301, maps:get(status, Resp)),
-    ?assertEqual([{<<"location">>, <<"/elsewhere">>}], maps:get(headers, Resp)).
 
 brsp_invalid_status_rejected(_Config) ->
     ?assertEqual(
@@ -714,18 +694,23 @@ brsp_missing_status_rejected(_Config) ->
         nhttp_msg:build_response(http3, [{<<"x-foo">>, <<"bar">>}])
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% check_extended_connect
-%%%-----------------------------------------------------------------------------
+brsp_status_and_filtered_headers(_Config) ->
+    {ok, Resp} = nhttp_msg:build_response(http2, [
+        {<<":status">>, <<"301">>},
+        {<<"location">>, <<"/elsewhere">>}
+    ]),
+    ?assertEqual(301, maps:get(status, Resp)),
+    ?assertEqual([{<<"location">>, <<"/elsewhere">>}], maps:get(headers, Resp)).
 
-cec_no_protocol_ok(_Config) ->
+%%%-----------------------------------------------------------------------------
+%% CHECK_EXTENDED_CONNECT
+%%%-----------------------------------------------------------------------------
+cec_connect_enabled_ok(_Config) ->
     ?assertEqual(
         ok,
-        nhttp_msg:check_extended_connect(<<"GET">>, undefined, <<"a">>, #{})
-    ),
-    ?assertEqual(
-        ok,
-        nhttp_msg:check_extended_connect(<<"CONNECT">>, undefined, undefined, #{})
+        nhttp_msg:check_extended_connect(
+            <<"CONNECT">>, <<"websocket">>, <<"a">>, #{enable_connect_protocol => true}
+        )
     ).
 
 cec_connect_missing_authority(_Config) ->
@@ -748,12 +733,14 @@ cec_connect_not_enabled(_Config) ->
         )
     ).
 
-cec_connect_enabled_ok(_Config) ->
+cec_no_protocol_ok(_Config) ->
     ?assertEqual(
         ok,
-        nhttp_msg:check_extended_connect(
-            <<"CONNECT">>, <<"websocket">>, <<"a">>, #{enable_connect_protocol => true}
-        )
+        nhttp_msg:check_extended_connect(<<"GET">>, undefined, <<"a">>, #{})
+    ),
+    ?assertEqual(
+        ok,
+        nhttp_msg:check_extended_connect(<<"CONNECT">>, undefined, undefined, #{})
     ).
 
 cec_non_connect_with_protocol(_Config) ->
@@ -769,9 +756,8 @@ cec_non_connect_with_protocol(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% validate_request_pseudo_shape
+%% VALIDATE_REQUEST_PSEUDO_SHAPE
 %%%-----------------------------------------------------------------------------
-
 minimal_request_headers() ->
     [
         {<<":method">>, <<"GET">>},
@@ -780,41 +766,49 @@ minimal_request_headers() ->
         {<<":path">>, <<"/">>}
     ].
 
-vrps_minimal_get(_Config) ->
-    {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(minimal_request_headers()),
-    ?assertEqual(<<"GET">>, maps:get(method, Shape)),
-    ?assertEqual(<<"https">>, maps:get(scheme, Shape)),
-    ?assertEqual(<<"/">>, maps:get(path, Shape)),
-    ?assertEqual(<<"example.com">>, maps:get(authority, Shape)),
-    ?assertEqual(undefined, maps:get(host, Shape)),
-    ?assertEqual(undefined, maps:get(protocol, Shape)),
-    ?assertEqual([], maps:get(headers, Shape)).
-
-vrps_te_passes_through(_Config) ->
-    Headers = minimal_request_headers() ++ [{<<"te">>, <<"gzip">>}],
-    {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(Headers),
-    ?assertEqual(
-        [{<<"te">>, <<"gzip">>}],
-        maps:get(headers, Shape)
-    ).
-
-vrps_host_extracted_and_kept(_Config) ->
-    Pseudos = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"https">>},
-        {<<":path">>, <<"/">>}
-    ],
-    Headers = Pseudos ++ [{<<"host">>, <<"example.com">>}],
-    {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(Headers),
-    ?assertEqual(<<"example.com">>, maps:get(host, Shape)),
-    ?assertEqual(undefined, maps:get(authority, Shape)),
-    ?assertEqual([{<<"host">>, <<"example.com">>}], maps:get(headers, Shape)).
-
 vrps_authority_and_host(_Config) ->
     Headers = minimal_request_headers() ++ [{<<"host">>, <<"example.com">>}],
     {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(Headers),
     ?assertEqual(<<"example.com">>, maps:get(authority, Shape)),
     ?assertEqual(<<"example.com">>, maps:get(host, Shape)).
+
+vrps_authority_host_mismatch(_Config) ->
+    Headers = minimal_request_headers() ++ [{<<"host">>, <<"other.example">>}],
+    ?assertEqual(
+        {error, authority_host_mismatch},
+        nhttp_msg:validate_request_pseudo_shape(Headers)
+    ).
+
+vrps_bad_wire_scheme(_Config) ->
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"ftp">>},
+        {<<":authority">>, <<"example.com">>},
+        {<<":path">>, <<"/">>}
+    ],
+    ?assertEqual(
+        {error, bad_wire_scheme},
+        nhttp_msg:validate_request_pseudo_shape(Headers)
+    ).
+
+vrps_duplicate_pseudo(_Config) ->
+    Headers = minimal_request_headers() ++ [{<<":method">>, <<"POST">>}],
+    ?assertEqual(
+        {error, duplicate_pseudo},
+        nhttp_msg:validate_request_pseudo_shape(Headers)
+    ).
+
+vrps_empty_path(_Config) ->
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":authority">>, <<"example.com">>},
+        {<<":path">>, <<>>}
+    ],
+    ?assertEqual(
+        {error, missing_required_pseudo},
+        nhttp_msg:validate_request_pseudo_shape(Headers)
+    ).
 
 vrps_extended_connect_pseudo(_Config) ->
     Headers = [
@@ -826,29 +820,6 @@ vrps_extended_connect_pseudo(_Config) ->
     ],
     {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(Headers),
     ?assertEqual(<<"websocket">>, maps:get(protocol, Shape)).
-
-vrps_duplicate_pseudo(_Config) ->
-    Headers = minimal_request_headers() ++ [{<<":method">>, <<"POST">>}],
-    ?assertEqual(
-        {error, duplicate_pseudo},
-        nhttp_msg:validate_request_pseudo_shape(Headers)
-    ).
-
-vrps_unknown_pseudo(_Config) ->
-    Headers = minimal_request_headers() ++ [{<<":bogus">>, <<"x">>}],
-    ?assertEqual(
-        {error, unknown_pseudo},
-        nhttp_msg:validate_request_pseudo_shape(Headers)
-    ).
-
-vrps_pseudo_after_regular(_Config) ->
-    Headers =
-        minimal_request_headers() ++
-            [{<<"x-foo">>, <<"bar">>}, {<<":authority">>, <<"late.example">>}],
-    ?assertEqual(
-        {error, pseudo_after_regular},
-        nhttp_msg:validate_request_pseudo_shape(Headers)
-    ).
 
 vrps_forbidden_connection_header_set(_Config) ->
     Cases = [
@@ -869,29 +840,31 @@ vrps_forbidden_connection_header_set(_Config) ->
         Cases
     ).
 
-vrps_multiple_hosts(_Config) ->
-    Headers =
-        minimal_request_headers() ++
-            [{<<"host">>, <<"a.example">>}, {<<"host">>, <<"b.example">>}],
-    ?assertEqual(
-        {error, multiple_host_headers},
-        nhttp_msg:validate_request_pseudo_shape(Headers)
-    ).
+vrps_host_extracted_and_kept(_Config) ->
+    Pseudos = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":path">>, <<"/">>}
+    ],
+    Headers = Pseudos ++ [{<<"host">>, <<"example.com">>}],
+    {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(Headers),
+    ?assertEqual(<<"example.com">>, maps:get(host, Shape)),
+    ?assertEqual(undefined, maps:get(authority, Shape)),
+    ?assertEqual([{<<"host">>, <<"example.com">>}], maps:get(headers, Shape)).
+
+vrps_minimal_get(_Config) ->
+    {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(minimal_request_headers()),
+    ?assertEqual(<<"GET">>, maps:get(method, Shape)),
+    ?assertEqual(<<"https">>, maps:get(scheme, Shape)),
+    ?assertEqual(<<"/">>, maps:get(path, Shape)),
+    ?assertEqual(<<"example.com">>, maps:get(authority, Shape)),
+    ?assertEqual(undefined, maps:get(host, Shape)),
+    ?assertEqual(undefined, maps:get(protocol, Shape)),
+    ?assertEqual([], maps:get(headers, Shape)).
 
 vrps_missing_method(_Config) ->
     Headers = [
         {<<":scheme">>, <<"https">>},
-        {<<":authority">>, <<"example.com">>},
-        {<<":path">>, <<"/">>}
-    ],
-    ?assertEqual(
-        {error, missing_required_pseudo},
-        nhttp_msg:validate_request_pseudo_shape(Headers)
-    ).
-
-vrps_missing_scheme(_Config) ->
-    Headers = [
-        {<<":method">>, <<"GET">>},
         {<<":authority">>, <<"example.com">>},
         {<<":path">>, <<"/">>}
     ],
@@ -911,34 +884,32 @@ vrps_missing_path(_Config) ->
         nhttp_msg:validate_request_pseudo_shape(Headers)
     ).
 
-vrps_empty_path(_Config) ->
+vrps_missing_scheme(_Config) ->
     Headers = [
         {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"https">>},
         {<<":authority">>, <<"example.com">>},
-        {<<":path">>, <<>>}
+        {<<":path">>, <<"/">>}
     ],
     ?assertEqual(
         {error, missing_required_pseudo},
         nhttp_msg:validate_request_pseudo_shape(Headers)
     ).
 
-vrps_bad_wire_scheme(_Config) ->
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"ftp">>},
-        {<<":authority">>, <<"example.com">>},
-        {<<":path">>, <<"/">>}
-    ],
+vrps_multiple_hosts(_Config) ->
+    Headers =
+        minimal_request_headers() ++
+            [{<<"host">>, <<"a.example">>}, {<<"host">>, <<"b.example">>}],
     ?assertEqual(
-        {error, bad_wire_scheme},
+        {error, multiple_host_headers},
         nhttp_msg:validate_request_pseudo_shape(Headers)
     ).
 
-vrps_authority_host_mismatch(_Config) ->
-    Headers = minimal_request_headers() ++ [{<<"host">>, <<"other.example">>}],
+vrps_pseudo_after_regular(_Config) ->
+    Headers =
+        minimal_request_headers() ++
+            [{<<"x-foo">>, <<"bar">>}, {<<":authority">>, <<"late.example">>}],
     ?assertEqual(
-        {error, authority_host_mismatch},
+        {error, pseudo_after_regular},
         nhttp_msg:validate_request_pseudo_shape(Headers)
     ).
 
@@ -958,4 +929,19 @@ vrps_regular_header_order_preserved(_Config) ->
             {<<"x-c">>, <<"3">>}
         ],
         maps:get(headers, Shape)
+    ).
+
+vrps_te_passes_through(_Config) ->
+    Headers = minimal_request_headers() ++ [{<<"te">>, <<"gzip">>}],
+    {ok, Shape} = nhttp_msg:validate_request_pseudo_shape(Headers),
+    ?assertEqual(
+        [{<<"te">>, <<"gzip">>}],
+        maps:get(headers, Shape)
+    ).
+
+vrps_unknown_pseudo(_Config) ->
+    Headers = minimal_request_headers() ++ [{<<":bogus">>, <<"x">>}],
+    ?assertEqual(
+        {error, unknown_pseudo},
+        nhttp_msg:validate_request_pseudo_shape(Headers)
     ).

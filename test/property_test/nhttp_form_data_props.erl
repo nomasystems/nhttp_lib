@@ -10,14 +10,15 @@ Exercised via nhttp_props_SUITE.
 -include_lib("triq/include/triq.hrl").
 
 %%%-----------------------------------------------------------------------------
-%%% PROPERTIES
+%% PROPERTIES
 %%%-----------------------------------------------------------------------------
-
-%% RFC 2183 Section 2 with the parameter grammar of RFC 9110 Section 5.6.6:
-%% a disposition serialized with any case on its names, any OWS around `;`,
-%% empty parameters, and a token or a quoted-string with any quoted-pairs for
-%% each value parses to the normal form: lowercase names and the unescaped
-%% values.
+-doc """
+RFC 2183 Section 2 with the parameter grammar of RFC 9110 Section 5.6.6:
+a disposition serialized with any case on its names, any OWS around `;`,
+empty parameters, and a token or a quoted-string with any quoted-pairs for
+each value parses to the normal form: lowercase names and the unescaped
+values.
+""".
 -spec prop_serialized_parses_to_normal_form() -> triq:property().
 prop_serialized_parses_to_normal_form() ->
     ?FORALL(
@@ -27,9 +28,8 @@ prop_serialized_parses_to_normal_form() ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% GENERATORS
+%% GENERATORS
 %%%-----------------------------------------------------------------------------
-
 -spec parts_gen() -> triq_dom:domain().
 parts_gen() ->
     {
@@ -39,15 +39,13 @@ parts_gen() ->
     }.
 
 %%%-----------------------------------------------------------------------------
-%%% MODEL
+%% MODEL
 %%%-----------------------------------------------------------------------------
-
 -type parts() :: {
     nhttp_media_type_props:cased(),
     [nhttp_media_type_props:param()],
     nhttp_media_type_props:trailer()
 }.
-
 -spec normal(parts()) -> nhttp_form_data:disposition().
 normal({{Type, _}, Params, _Trailer}) ->
     #{type => Type, params => [nhttp_media_type_props:normal_param(P) || P <- Params]}.

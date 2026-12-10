@@ -28,14 +28,19 @@ See: https://github.com/qpackers/qifs
 -define(QPACK_VERSION_DIR, "qpack-06").
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, primary},
         {group, secondary}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
 
 groups() ->
     [
@@ -48,10 +53,14 @@ groups() ->
         ]}
     ].
 
+init_per_group(_Group, Config) ->
+    Config.
+
 init_per_suite(Config) ->
     DataDir = resolve_data_dir(),
     case filelib:is_dir(DataDir) of
-        true -> ok;
+        true ->
+            ok;
         false ->
             ct:fail(
                 "qifs test data not found at ~s. "
@@ -62,31 +71,47 @@ init_per_suite(Config) ->
     ct:pal("Using qifs data directory: ~s", [DataDir]),
     [{qifs_dir, DataDir} | Config].
 
-end_per_suite(_Config) ->
-    ok.
-
-init_per_group(_Group, Config) ->
-    Config.
-
-end_per_group(_Group, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% TEST CASES
+%% TEST CASES
 %%%-----------------------------------------------------------------------------
+decode_ls_qpack(Config) ->
+    run_encoder(Config, "ls-qpack", secondary).
 
 decode_nghttp3(Config) ->
     run_encoder(Config, "nghttp3", primary).
-
-decode_ls_qpack(Config) ->
-    run_encoder(Config, "ls-qpack", secondary).
 
 decode_proxygen(Config) ->
     run_encoder(Config, "proxygen", secondary).
 
 %%%-----------------------------------------------------------------------------
-%%% RUNNER
+%% RUNNER
 %%%-----------------------------------------------------------------------------
+-spec compare_file(file:filename(), file:filename(), non_neg_integer(), non_neg_integer()) ->
+    ok | {error, term()}.
+compare_file(OutFile, QifFile, Cap, Blocked) ->
+    {ok, OutBin} = file:read_file(OutFile),
+    {ok, QifBin} = file:read_file(QifFile),
+    {ok, Expected} = nhttp_qpack_interop:parse_qif(QifBin),
+    case decode_interop_file(OutBin, Cap, Blocked) of
+        {ok, Actual} when length(Actual) =/= length(Expected) ->
+            {error,
+                {section_count_mismatch, #{expected => length(Expected), got => length(Actual)}}};
+        {ok, Actual} ->
+            case compare_sections(Expected, Actual) of
+                ok -> ok;
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, _} = Err ->
+            Err
+    end.
+
+-spec compare_sections([list()], [list()]) -> ok | {error, term()}.
+compare_sections([], []) ->
+    ok;
+compare_sections([E | Es], [A | As]) when E =:= A ->
+    compare_sections(Es, As);
+compare_sections([E | _], [A | _]) ->
+    {error, {section_mismatch, #{expected => E, got => A}}}.
 
 -spec run_encoder(ct_suite:ct_config(), string(), primary | secondary) -> ok.
 run_encoder(Config, Encoder, Tier) ->
@@ -100,14 +125,17 @@ run_encoder(Config, Encoder, Tier) ->
                 "No .out.*.*.* files found for encoder ~s in ~s",
                 [Encoder, EncoderDir]
             );
-        _ -> ok
+        _ ->
+            ok
     end,
     ct:pal("[~s] comparing ~p output files", [Encoder, length(OutFiles)]),
     {Pass, Fail} = lists:foldl(
         fun(File, {P, F}) ->
             case run_file(DataDir, File, Tier) of
-                ok -> {P + 1, F};
-                skipped -> {P, F};
+                ok ->
+                    {P + 1, F};
+                skipped ->
+                    {P, F};
                 {error, Reason} ->
                     ct:pal("[~s] FAIL ~s: ~p", [Encoder, filename:basename(File), Reason]),
                     {P, F + 1}
@@ -135,36 +163,20 @@ run_file(DataDir, OutFile, _Tier) ->
             compare_file(OutFile, QifFile, Cap, Blocked)
     end.
 
--spec compare_file(file:filename(), file:filename(), non_neg_integer(), non_neg_integer()) ->
-    ok | {error, term()}.
-compare_file(OutFile, QifFile, Cap, Blocked) ->
-    {ok, OutBin} = file:read_file(OutFile),
-    {ok, QifBin} = file:read_file(QifFile),
-    {ok, Expected} = nhttp_qpack_interop:parse_qif(QifBin),
-    case decode_interop_file(OutBin, Cap, Blocked) of
-        {ok, Actual} when length(Actual) =/= length(Expected) ->
-            {error, {section_count_mismatch,
-                #{expected => length(Expected), got => length(Actual)}}};
-        {ok, Actual} ->
-            case compare_sections(Expected, Actual) of
-                ok -> ok;
-                {error, Reason} -> {error, Reason}
-            end;
-        {error, _} = Err ->
-            Err
+%%%-----------------------------------------------------------------------------
+%% INTEROP DECODE
+%%%-----------------------------------------------------------------------------
+-spec absorb_unblocked([{nhttp_lib:stream_id(), iodata(), list()}], map(), map()) ->
+    {map(), map()}.
+absorb_unblocked([], Sections, Blocked) ->
+    {Sections, Blocked};
+absorb_unblocked([{Sid, _DecStream, Fields} | Rest], Sections, Blocked) ->
+    case maps:take(Sid, Blocked) of
+        {Idx, NewBlocked} ->
+            absorb_unblocked(Rest, Sections#{Idx => Fields}, NewBlocked);
+        error ->
+            absorb_unblocked(Rest, Sections, Blocked)
     end.
-
--spec compare_sections([list()], [list()]) -> ok | {error, term()}.
-compare_sections([], []) ->
-    ok;
-compare_sections([E | Es], [A | As]) when E =:= A ->
-    compare_sections(Es, As);
-compare_sections([E | _], [A | _]) ->
-    {error, {section_mismatch, #{expected => E, got => A}}}.
-
-%%%-----------------------------------------------------------------------------
-%%% INTEROP DECODE
-%%%-----------------------------------------------------------------------------
 
 -spec decode_interop_file(binary(), non_neg_integer(), non_neg_integer()) ->
     {ok, [[{binary(), binary()}]]} | {error, term()}.
@@ -223,45 +235,15 @@ replay_loop(
             {error, {field_section, Sid, Err}}
     end.
 
--spec absorb_unblocked([{nhttp_lib:stream_id(), iodata(), list()}], map(), map()) ->
-    {map(), map()}.
-absorb_unblocked([], Sections, Blocked) ->
-    {Sections, Blocked};
-absorb_unblocked([{Sid, _DecStream, Fields} | Rest], Sections, Blocked) ->
-    case maps:take(Sid, Blocked) of
-        {Idx, NewBlocked} ->
-            absorb_unblocked(Rest, Sections#{Idx => Fields}, NewBlocked);
-        error ->
-            absorb_unblocked(Rest, Sections, Blocked)
-    end.
-
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
-
--spec parse_out_filename(file:filename()) ->
-    {string(), non_neg_integer(), non_neg_integer(), non_neg_integer()}.
-parse_out_filename(Path) ->
-    Base = filename:basename(Path),
-    [QifName, _Out, CapStr, BlockedStr, AckStr] =
-        re:split(Base, "\\.", [{return, list}, {parts, 5}]),
-    QifName2 = case _Out of "out" -> QifName end,
-    {QifName2, list_to_integer(CapStr), list_to_integer(BlockedStr), list_to_integer(AckStr)}.
-
--spec resolve_data_dir() -> file:filename().
-resolve_data_dir() ->
-    filename:join([get_project_root(), "test", "fixtures", "qifs"]).
-
--spec get_project_root() -> file:filename().
-get_project_root() ->
-    SuiteDir = filename:dirname(code:which(?MODULE)),
-    find_project_root(SuiteDir).
-
 -spec find_project_root(file:filename()) -> file:filename().
 find_project_root(Dir) ->
     RebarConfig = filename:join(Dir, "rebar.config"),
     case filelib:is_file(RebarConfig) of
-        true -> Dir;
+        true ->
+            Dir;
         false ->
             Parent = filename:dirname(Dir),
             case Parent of
@@ -269,3 +251,24 @@ find_project_root(Dir) ->
                 _ -> find_project_root(Parent)
             end
     end.
+
+-spec get_project_root() -> file:filename().
+get_project_root() ->
+    SuiteDir = filename:dirname(code:which(?MODULE)),
+    find_project_root(SuiteDir).
+
+-spec parse_out_filename(file:filename()) ->
+    {string(), non_neg_integer(), non_neg_integer(), non_neg_integer()}.
+parse_out_filename(Path) ->
+    Base = filename:basename(Path),
+    [QifName, _Out, CapStr, BlockedStr, AckStr] =
+        re:split(Base, "\\.", [{return, list}, {parts, 5}]),
+    QifName2 =
+        case _Out of
+            "out" -> QifName
+        end,
+    {QifName2, list_to_integer(CapStr), list_to_integer(BlockedStr), list_to_integer(AckStr)}.
+
+-spec resolve_data_dir() -> file:filename().
+resolve_data_dir() ->
+    filename:join([get_project_root(), "test", "fixtures", "qifs"]).

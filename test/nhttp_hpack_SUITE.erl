@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, state},
@@ -27,6 +26,15 @@ all() ->
         {group, index_maps},
         {group, index_policy}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -139,45 +147,26 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% STATE TESTS
+%% STATE TESTS
 %%%-----------------------------------------------------------------------------
+is_empty_initial(_Config) ->
+    {ok, State} = nhttp_hpack:new(),
+    ?assert(nhttp_hpack:is_empty(State)).
 
 new_default(_Config) ->
     {ok, State} = nhttp_hpack:new(),
     ?assertEqual(0, nhttp_hpack:table_size(State)),
     ?assert(nhttp_hpack:is_empty(State)).
-
-new_with_size(_Config) ->
-    {ok, State} = nhttp_hpack:new(8192),
-    ?assertEqual(0, nhttp_hpack:table_size(State)),
-    ?assert(nhttp_hpack:is_empty(State)).
-
-is_empty_initial(_Config) ->
-    {ok, State} = nhttp_hpack:new(),
-    ?assert(nhttp_hpack:is_empty(State)).
-
-table_size_initial(_Config) ->
-    {ok, State} = nhttp_hpack:new(),
-    ?assertEqual(0, nhttp_hpack:table_size(State)).
 
 new_with_policy(_Config) ->
     Policy = #{no_index => [<<":path">>], never_index => [<<"authorization">>]},
@@ -188,13 +177,37 @@ new_with_policy(_Config) ->
     {ok, Empty} = nhttp_hpack:new(8192, #{}),
     ?assertEqual(0, nhttp_hpack:table_entries(Empty)).
 
+new_with_size(_Config) ->
+    {ok, State} = nhttp_hpack:new(8192),
+    ?assertEqual(0, nhttp_hpack:table_size(State)),
+    ?assert(nhttp_hpack:is_empty(State)).
+
 table_entries_initial(_Config) ->
     {ok, State} = nhttp_hpack:new(),
     ?assertEqual(0, nhttp_hpack:table_entries(State)).
 
+table_size_initial(_Config) ->
+    {ok, State} = nhttp_hpack:new(),
+    ?assertEqual(0, nhttp_hpack:table_size(State)).
+
 %%%-----------------------------------------------------------------------------
-%%% ROUNDTRIP TESTS
+%% ROUNDTRIP TESTS
 %%%-----------------------------------------------------------------------------
+roundtrip_custom_headers(_Config) ->
+    Headers = [
+        {<<"x-custom-header">>, <<"custom-value">>},
+        {<<"x-request-id">>, <<"12345">>}
+    ],
+    roundtrip(Headers).
+
+roundtrip_pseudo_headers(_Config) ->
+    Headers = [
+        {<<":method">>, <<"POST">>},
+        {<<":path">>, <<"/index.html">>},
+        {<<":scheme">>, <<"http">>},
+        {<<":authority">>, <<"www.example.com">>}
+    ],
+    roundtrip(Headers).
 
 roundtrip_simple_request(_Config) ->
     Headers = [
@@ -222,107 +235,9 @@ roundtrip_with_huffman(_Config) ->
     ],
     roundtrip_huffman(Headers).
 
-roundtrip_custom_headers(_Config) ->
-    Headers = [
-        {<<"x-custom-header">>, <<"custom-value">>},
-        {<<"x-request-id">>, <<"12345">>}
-    ],
-    roundtrip(Headers).
-
-roundtrip_pseudo_headers(_Config) ->
-    Headers = [
-        {<<":method">>, <<"POST">>},
-        {<<":path">>, <<"/index.html">>},
-        {<<":scheme">>, <<"http">>},
-        {<<":authority">>, <<"www.example.com">>}
-    ],
-    roundtrip(Headers).
-
 %%%-----------------------------------------------------------------------------
-%%% RFC 7541 APPENDIX C EXAMPLES
+%% RFC 7541 APPENDIX C EXAMPLES
 %%%-----------------------------------------------------------------------------
-
-rfc_c3_first_request(_Config) ->
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"http">>},
-        {<<":path">>, <<"/">>},
-        {<<":authority">>, <<"www.example.com">>}
-    ],
-    {ok, EncState} = nhttp_hpack:new(),
-    {ok, DecState} = nhttp_hpack:new(),
-    {ok, Encoded, _EncState2} = nhttp_hpack:encode(Headers, EncState),
-    {ok, Decoded, _DecState2} = nhttp_hpack:decode(iolist_to_binary(Encoded), DecState),
-    ?assertEqual(Headers, Decoded).
-
-rfc_c3_second_request(_Config) ->
-    Headers1 = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"http">>},
-        {<<":path">>, <<"/">>},
-        {<<":authority">>, <<"www.example.com">>}
-    ],
-    Headers2 = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"http">>},
-        {<<":path">>, <<"/">>},
-        {<<":authority">>, <<"www.example.com">>},
-        {<<"cache-control">>, <<"no-cache">>}
-    ],
-    {ok, EncState0} = nhttp_hpack:new(),
-    {ok, DecState0} = nhttp_hpack:new(),
-    {ok, Encoded1, EncState1} = nhttp_hpack:encode(Headers1, EncState0),
-    {ok, _, DecState1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), DecState0),
-    {ok, Encoded2, _EncState2} = nhttp_hpack:encode(Headers2, EncState1),
-    {ok, Decoded2, _DecState2} = nhttp_hpack:decode(iolist_to_binary(Encoded2), DecState1),
-    ?assertEqual(Headers2, Decoded2).
-
-rfc_c3_third_request(_Config) ->
-    Headers = [
-        {<<":method">>, <<"GET">>},
-        {<<":scheme">>, <<"https">>},
-        {<<":path">>, <<"/index.html">>},
-        {<<":authority">>, <<"www.example.com">>},
-        {<<"custom-key">>, <<"custom-value">>}
-    ],
-    roundtrip(Headers).
-
-rfc_c5_first_response(_Config) ->
-    Headers = [
-        {<<":status">>, <<"302">>},
-        {<<"cache-control">>, <<"private">>},
-        {<<"date">>, <<"Mon, 21 Oct 2013 20:13:21 GMT">>},
-        {<<"location">>, <<"https://www.example.com">>}
-    ],
-    roundtrip(Headers).
-
-rfc_c5_second_response(_Config) ->
-    Headers = [
-        {<<":status">>, <<"307">>},
-        {<<"cache-control">>, <<"private">>},
-        {<<"date">>, <<"Mon, 21 Oct 2013 20:13:21 GMT">>},
-        {<<"location">>, <<"https://www.example.com">>}
-    ],
-    roundtrip(Headers).
-
-rfc_c5_third_response(_Config) ->
-    Headers = [
-        {<<":status">>, <<"200">>},
-        {<<"cache-control">>, <<"private">>},
-        {<<"date">>, <<"Mon, 21 Oct 2013 20:13:22 GMT">>},
-        {<<"location">>, <<"https://www.example.com">>},
-        {<<"content-encoding">>, <<"gzip">>},
-        {<<"set-cookie">>, <<"foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU">>}
-    ],
-    roundtrip(Headers).
-
-%%%-----------------------------------------------------------------------------
-%%% RFC 7541 BYTE-EXACT DECODING TESTS (Interoperability)
-%%%
-%%% These tests decode the exact byte sequences from RFC 7541 Appendix C.
-%%% This ensures we can decode headers from any compliant HPACK implementation.
-%%%-----------------------------------------------------------------------------
-
 decode_rfc_c2_1(_Config) ->
     Encoded = <<16#40, 16#0a, "custom-key", 16#0d, "custom-header">>,
     Expected = [{<<"custom-key">>, <<"custom-header">>}],
@@ -408,13 +323,6 @@ decode_rfc_c4_3(_Config) ->
 encode_rfc_c3_sequence(_Config) ->
     encode_sequence(#{huffman => false}, rfc_c3_expected()).
 
-rfc_c3_expected() ->
-    [
-        <<16#82, 16#86, 16#84, 16#41, 16#0f, "www.example.com">>,
-        <<16#82, 16#86, 16#84, 16#be, 16#58, 16#08, "no-cache">>,
-        <<16#82, 16#87, 16#85, 16#bf, 16#40, 16#0a, "custom-key", 16#0c, "custom-value">>
-    ].
-
 encode_rfc_c4_sequence(_Config) ->
     Expected = [
         <<16#82, 16#86, 16#84, 16#41, 16#8c, 16#f1, 16#e3, 16#c2, 16#e5, 16#f2, 16#3a, 16#6b, 16#a0,
@@ -465,10 +373,90 @@ encode_sequence(Opts, Expected, State0) ->
         lists:zip(Requests, Expected)
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% STATIC TABLE TESTS
-%%%-----------------------------------------------------------------------------
+rfc_c3_expected() ->
+    [
+        <<16#82, 16#86, 16#84, 16#41, 16#0f, "www.example.com">>,
+        <<16#82, 16#86, 16#84, 16#be, 16#58, 16#08, "no-cache">>,
+        <<16#82, 16#87, 16#85, 16#bf, 16#40, 16#0a, "custom-key", 16#0c, "custom-value">>
+    ].
 
+rfc_c3_first_request(_Config) ->
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"http">>},
+        {<<":path">>, <<"/">>},
+        {<<":authority">>, <<"www.example.com">>}
+    ],
+    {ok, EncState} = nhttp_hpack:new(),
+    {ok, DecState} = nhttp_hpack:new(),
+    {ok, Encoded, _EncState2} = nhttp_hpack:encode(Headers, EncState),
+    {ok, Decoded, _DecState2} = nhttp_hpack:decode(iolist_to_binary(Encoded), DecState),
+    ?assertEqual(Headers, Decoded).
+
+rfc_c3_second_request(_Config) ->
+    Headers1 = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"http">>},
+        {<<":path">>, <<"/">>},
+        {<<":authority">>, <<"www.example.com">>}
+    ],
+    Headers2 = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"http">>},
+        {<<":path">>, <<"/">>},
+        {<<":authority">>, <<"www.example.com">>},
+        {<<"cache-control">>, <<"no-cache">>}
+    ],
+    {ok, EncState0} = nhttp_hpack:new(),
+    {ok, DecState0} = nhttp_hpack:new(),
+    {ok, Encoded1, EncState1} = nhttp_hpack:encode(Headers1, EncState0),
+    {ok, _, DecState1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), DecState0),
+    {ok, Encoded2, _EncState2} = nhttp_hpack:encode(Headers2, EncState1),
+    {ok, Decoded2, _DecState2} = nhttp_hpack:decode(iolist_to_binary(Encoded2), DecState1),
+    ?assertEqual(Headers2, Decoded2).
+
+rfc_c3_third_request(_Config) ->
+    Headers = [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":path">>, <<"/index.html">>},
+        {<<":authority">>, <<"www.example.com">>},
+        {<<"custom-key">>, <<"custom-value">>}
+    ],
+    roundtrip(Headers).
+
+rfc_c5_first_response(_Config) ->
+    Headers = [
+        {<<":status">>, <<"302">>},
+        {<<"cache-control">>, <<"private">>},
+        {<<"date">>, <<"Mon, 21 Oct 2013 20:13:21 GMT">>},
+        {<<"location">>, <<"https://www.example.com">>}
+    ],
+    roundtrip(Headers).
+
+rfc_c5_second_response(_Config) ->
+    Headers = [
+        {<<":status">>, <<"307">>},
+        {<<"cache-control">>, <<"private">>},
+        {<<"date">>, <<"Mon, 21 Oct 2013 20:13:21 GMT">>},
+        {<<"location">>, <<"https://www.example.com">>}
+    ],
+    roundtrip(Headers).
+
+rfc_c5_third_response(_Config) ->
+    Headers = [
+        {<<":status">>, <<"200">>},
+        {<<"cache-control">>, <<"private">>},
+        {<<"date">>, <<"Mon, 21 Oct 2013 20:13:22 GMT">>},
+        {<<"location">>, <<"https://www.example.com">>},
+        {<<"content-encoding">>, <<"gzip">>},
+        {<<"set-cookie">>, <<"foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU">>}
+    ],
+    roundtrip(Headers).
+
+%%%-----------------------------------------------------------------------------
+%% STATIC TABLE TESTS
+%%%-----------------------------------------------------------------------------
 static_indexed_method_get(_Config) ->
     Headers = [{<<":method">>, <<"GET">>}],
     {ok, EncState} = nhttp_hpack:new(),
@@ -498,17 +486,8 @@ static_indexed_status_200(_Config) ->
     ?assertEqual(<<16#88>>, EncodedBin).
 
 %%%-----------------------------------------------------------------------------
-%%% DYNAMIC TABLE TESTS
+%% DYNAMIC TABLE TESTS
 %%%-----------------------------------------------------------------------------
-
-dynamic_insertion(_Config) ->
-    Headers = [{<<"custom-key">>, <<"custom-value">>}],
-    {ok, State0} = nhttp_hpack:new(),
-    ?assert(nhttp_hpack:is_empty(State0)),
-    {ok, _, State1} = nhttp_hpack:encode(Headers, State0),
-    ?assertNot(nhttp_hpack:is_empty(State1)),
-    ?assertEqual(54, nhttp_hpack:table_size(State1)).
-
 dynamic_eviction(_Config) ->
     {ok, State0} = nhttp_hpack:new(64),
     Headers1 = [{<<"key1">>, <<"value1">>}],
@@ -517,6 +496,14 @@ dynamic_eviction(_Config) ->
     ?assertEqual(42, nhttp_hpack:table_size(State1)),
     {ok, _, State2} = nhttp_hpack:encode(Headers2, State1),
     ?assertEqual(42, nhttp_hpack:table_size(State2)).
+
+dynamic_insertion(_Config) ->
+    Headers = [{<<"custom-key">>, <<"custom-value">>}],
+    {ok, State0} = nhttp_hpack:new(),
+    ?assert(nhttp_hpack:is_empty(State0)),
+    {ok, _, State1} = nhttp_hpack:encode(Headers, State0),
+    ?assertNot(nhttp_hpack:is_empty(State1)),
+    ?assertEqual(54, nhttp_hpack:table_size(State1)).
 
 dynamic_size_update(_Config) ->
     {ok, State0} = nhttp_hpack:new(4096),
@@ -529,14 +516,8 @@ dynamic_size_update(_Config) ->
     ?assertEqual(0, nhttp_hpack:table_size(State3)).
 
 %%%-----------------------------------------------------------------------------
-%%% INTEGER ENCODING TESTS
+%% INTEGER ENCODING TESTS
 %%%-----------------------------------------------------------------------------
-
-int_small_values(_Config) ->
-    test_int_roundtrip(0),
-    test_int_roundtrip(1),
-    test_int_roundtrip(10).
-
 int_boundary_values(_Config) ->
     test_int_roundtrip(30),
     test_int_roundtrip(31),
@@ -550,19 +531,25 @@ int_large_values(_Config) ->
     test_int_roundtrip(10000),
     test_int_roundtrip(100000).
 
-%%%-----------------------------------------------------------------------------
-%%% ERROR HANDLING TESTS
-%%%-----------------------------------------------------------------------------
+int_small_values(_Config) ->
+    test_int_roundtrip(0),
+    test_int_roundtrip(1),
+    test_int_roundtrip(10).
 
-error_invalid_index(_Config) ->
-    InvalidData = <<16#80>>,
-    {ok, State} = nhttp_hpack:new(),
-    ?assertEqual({error, invalid_table_index}, nhttp_hpack:decode(InvalidData, State)).
-
-error_incomplete_block(_Config) ->
-    IncompleteData = <<16#40, 5, "hello">>,
-    {ok, State} = nhttp_hpack:new(),
-    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(IncompleteData, State)).
+%%%-----------------------------------------------------------------------------
+%% ERROR HANDLING TESTS
+%%%-----------------------------------------------------------------------------
+decode_with_unlimited_max_list_size(_Config) ->
+    Headers = [{<<"a">>, <<"b">>}, {<<"c">>, <<"d">>}],
+    {ok, EncState} = nhttp_hpack:new(),
+    {ok, Block, _} = nhttp_hpack:encode(Headers, EncState),
+    BlockBin = iolist_to_binary(Block),
+    {ok, DecState} = nhttp_hpack:new(),
+    {ok, Decoded2, _} = nhttp_hpack:decode(BlockBin, DecState),
+    {ok, Decoded3a, _} = nhttp_hpack:decode(BlockBin, DecState, #{}),
+    {ok, Decoded3b, _} = nhttp_hpack:decode(BlockBin, DecState, #{max_list_size => infinity}),
+    ?assertEqual(Decoded2, Decoded3a),
+    ?assertEqual(Decoded2, Decoded3b).
 
 error_header_list_too_large(_Config) ->
     Headers = [
@@ -579,40 +566,53 @@ error_header_list_too_large(_Config) ->
         nhttp_hpack:decode(BlockBin, DecState, #{max_list_size => 100})
     ).
 
-decode_with_unlimited_max_list_size(_Config) ->
-    Headers = [{<<"a">>, <<"b">>}, {<<"c">>, <<"d">>}],
-    {ok, EncState} = nhttp_hpack:new(),
-    {ok, Block, _} = nhttp_hpack:encode(Headers, EncState),
-    BlockBin = iolist_to_binary(Block),
-    {ok, DecState} = nhttp_hpack:new(),
-    {ok, Decoded2, _} = nhttp_hpack:decode(BlockBin, DecState),
-    {ok, Decoded3a, _} = nhttp_hpack:decode(BlockBin, DecState, #{}),
-    {ok, Decoded3b, _} = nhttp_hpack:decode(BlockBin, DecState, #{max_list_size => infinity}),
-    ?assertEqual(Decoded2, Decoded3a),
-    ?assertEqual(Decoded2, Decoded3b).
+error_incomplete_block(_Config) ->
+    IncompleteData = <<16#40, 5, "hello">>,
+    {ok, State} = nhttp_hpack:new(),
+    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(IncompleteData, State)).
+
+error_invalid_index(_Config) ->
+    InvalidData = <<16#80>>,
+    {ok, State} = nhttp_hpack:new(),
+    ?assertEqual({error, invalid_table_index}, nhttp_hpack:decode(InvalidData, State)).
 
 %%%-----------------------------------------------------------------------------
-%%% COVERAGE EDGE CASES
+%% COVERAGE EDGE CASES
 %%%-----------------------------------------------------------------------------
-
-table_size_update_encoding(_Config) ->
-    SizeUpdate256 = <<2#00111111, 225, 1>>,
-    Data = <<SizeUpdate256/binary, 16#82>>,
-    {ok, State0} = nhttp_hpack:new(4096),
-    {ok, Decoded, _State1} = nhttp_hpack:decode(Data, State0),
-    ?assertEqual([{<<":method">>, <<"GET">>}], Decoded).
-
-table_size_update_decoding(_Config) ->
-    {ok, Enc0} = nhttp_hpack:new(4096),
-    {ok, Dec0} = nhttp_hpack:new(4096),
-    Headers1 = [{<<"x-key">>, <<"x-value">>}],
+dynamic_name_only_match(_Config) ->
+    {ok, Enc0} = nhttp_hpack:new(),
+    {ok, Dec0} = nhttp_hpack:new(),
+    Headers1 = [{<<"x-custom">>, <<"value1">>}],
     {ok, Encoded1, Enc1} = nhttp_hpack:encode(Headers1, Enc0),
     {ok, _, Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), Dec0),
-    {ok, Enc2} = nhttp_hpack:set_max_table_size(128, Enc1),
-    {ok, Dec2} = nhttp_hpack:set_max_table_size(128, Dec1),
-    {ok, Encoded2, _Enc3} = nhttp_hpack:encode(Headers1, Enc2),
-    {ok, Decoded, _Dec3} = nhttp_hpack:decode(iolist_to_binary(Encoded2), Dec2),
-    ?assertEqual(Headers1, Decoded).
+    Headers2 = [{<<"x-custom">>, <<"different-value">>}],
+    {ok, Encoded2, _Enc2} = nhttp_hpack:encode(Headers2, Enc1),
+    {ok, Decoded2, _Dec2} = nhttp_hpack:decode(iolist_to_binary(Encoded2), Dec1),
+    ?assertEqual(Headers2, Decoded2).
+
+dynamic_table_decode_reference(_Config) ->
+    AddEntry = <<16#40, 5, "x-key", 5, "value">>,
+    {ok, State0} = nhttp_hpack:new(),
+    {ok, _, State1} = nhttp_hpack:decode(AddEntry, State0),
+    RefEntry = <<16#BE>>,
+    {ok, Decoded, _} = nhttp_hpack:decode(RefEntry, State1),
+    ?assertEqual([{<<"x-key">>, <<"value">>}], Decoded).
+
+entry_too_large_for_table(_Config) ->
+    {ok, State0} = nhttp_hpack:new(40),
+    Headers = [{<<"0123456789">>, <<"0123456789">>}],
+    {ok, _, State1} = nhttp_hpack:encode(Headers, State0),
+    ?assertEqual(0, nhttp_hpack:table_size(State1)).
+
+error_dynamic_table_size_exceeded(_Config) ->
+    SizeUpdate = <<2#001:3, 2#11111:5, 16#C0, 16#3F>>,
+    {ok, State} = nhttp_hpack:new(4096),
+    ?assertEqual({error, dynamic_table_size_exceeded}, nhttp_hpack:decode(SizeUpdate, State)).
+
+error_incomplete_integer(_Config) ->
+    Incomplete = <<16#FF, 16#80>>,
+    {ok, State} = nhttp_hpack:new(),
+    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(Incomplete, State)).
 
 error_integer_overflow(_Config) ->
     Overflow = <<
@@ -627,36 +627,51 @@ error_integer_overflow(_Config) ->
     {ok, State} = nhttp_hpack:new(),
     ?assertEqual({error, integer_overflow}, nhttp_hpack:decode(Overflow, State)).
 
-error_incomplete_integer(_Config) ->
-    Incomplete = <<16#FF, 16#80>>,
+error_invalid_dynamic_index(_Config) ->
+    InvalidRef = <<16#BE>>,
     {ok, State} = nhttp_hpack:new(),
-    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(Incomplete, State)).
-
-error_uppercase_header_name(_Config) ->
-    InvalidName = <<16#40, 7, "X-Upper", 5, "value">>,
-    {ok, State} = nhttp_hpack:new(),
-    ?assertMatch({invalid_field, uppercase_header_name, _}, nhttp_hpack:decode(InvalidName, State)).
+    ?assertEqual({error, invalid_table_index}, nhttp_hpack:decode(InvalidRef, State)).
 
 error_invalid_huffman(_Config) ->
     InvalidHuffman = <<16#40, 16#82, 16#00, 16#00, 16#01, "v">>,
     {ok, State} = nhttp_hpack:new(),
     ?assertEqual({error, invalid_huffman}, nhttp_hpack:decode(InvalidHuffman, State)).
 
-error_dynamic_table_size_exceeded(_Config) ->
-    SizeUpdate = <<2#001:3, 2#11111:5, 16#C0, 16#3F>>,
-    {ok, State} = nhttp_hpack:new(4096),
-    ?assertEqual({error, dynamic_table_size_exceeded}, nhttp_hpack:decode(SizeUpdate, State)).
+error_uppercase_header_name(_Config) ->
+    InvalidName = <<16#40, 7, "X-Upper", 5, "value">>,
+    {ok, State} = nhttp_hpack:new(),
+    ?assertMatch({invalid_field, uppercase_header_name, _}, nhttp_hpack:decode(InvalidName, State)).
 
-dynamic_name_only_match(_Config) ->
+eviction_edge_case(_Config) ->
+    {ok, State0} = nhttp_hpack:new(72),
+    Headers1 = [{<<"aa">>, <<"bb">>}],
+    {ok, _, State1} = nhttp_hpack:encode(Headers1, State0),
+    ?assertEqual(36, nhttp_hpack:table_size(State1)),
+    Headers2 = [{<<"cc">>, <<"dd">>}],
+    {ok, _, State2} = nhttp_hpack:encode(Headers2, State1),
+    ?assertEqual(72, nhttp_hpack:table_size(State2)),
+    Headers3 = [{<<"ee">>, <<"ff">>}],
+    {ok, _, State3} = nhttp_hpack:encode(Headers3, State2),
+    ?assertEqual(72, nhttp_hpack:table_size(State3)).
+
+incomplete_indexed_name_error(_Config) ->
+    IncompleteData = <<16#41>>,
+    {ok, State} = nhttp_hpack:new(),
+    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(IncompleteData, State)).
+
+incomplete_string_error(_Config) ->
+    IncompleteData = <<16#40, 10, "hello">>,
+    {ok, State} = nhttp_hpack:new(),
+    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(IncompleteData, State)).
+
+large_huffman_string(_Config) ->
+    LargeValue = list_to_binary(lists:duplicate(200, $a)),
+    Headers = [{<<"x-large">>, LargeValue}],
     {ok, Enc0} = nhttp_hpack:new(),
     {ok, Dec0} = nhttp_hpack:new(),
-    Headers1 = [{<<"x-custom">>, <<"value1">>}],
-    {ok, Encoded1, Enc1} = nhttp_hpack:encode(Headers1, Enc0),
-    {ok, _, Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), Dec0),
-    Headers2 = [{<<"x-custom">>, <<"different-value">>}],
-    {ok, Encoded2, _Enc2} = nhttp_hpack:encode(Headers2, Enc1),
-    {ok, Decoded2, _Dec2} = nhttp_hpack:decode(iolist_to_binary(Encoded2), Dec1),
-    ?assertEqual(Headers2, Decoded2).
+    {ok, Encoded, _Enc1} = nhttp_hpack:encode(Headers, Enc0, #{huffman => true}),
+    {ok, Decoded, _Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Dec0),
+    ?assertEqual(Headers, Decoded).
 
 large_string_encoding(_Config) ->
     LargeValue = list_to_binary(lists:duplicate(200, $x)),
@@ -667,14 +682,32 @@ large_string_encoding(_Config) ->
     {ok, Decoded, _Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Dec0),
     ?assertEqual(Headers, Decoded).
 
-static_table_name_only_match(_Config) ->
-    Headers = [
-        {<<":authority">>, <<"custom.example.com">>},
-        {<<":status">>, <<"201">>},
-        {<<"content-type">>, <<"application/json">>},
-        {<<"cache-control">>, <<"max-age=3600">>}
-    ],
-    roundtrip(Headers).
+multiple_size_updates(_Config) ->
+    SizeUpdate64 = <<2#00111111, 33>>,
+    Data = <<SizeUpdate64/binary, SizeUpdate64/binary, 16#82>>,
+    {ok, State0} = nhttp_hpack:new(4096),
+    {ok, Decoded, _} = nhttp_hpack:decode(Data, State0),
+    ?assertEqual([{<<":method">>, <<"GET">>}], Decoded).
+
+server_header_encoding(_Config) ->
+    Headers = [{<<"server">>, <<"nginx">>}],
+    roundtrip(Headers),
+    Headers2 = [{<<"server">>, <<>>}],
+    roundtrip(Headers2).
+
+stale_entry_handling(_Config) ->
+    {ok, Enc0} = nhttp_hpack:new(50),
+    {ok, Dec0} = nhttp_hpack:new(50),
+    Headers1 = [{<<"key">>, <<"v1">>}],
+    {ok, Encoded1, Enc1} = nhttp_hpack:encode(Headers1, Enc0),
+    {ok, _, Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), Dec0),
+    Headers2 = [{<<"new">>, <<"v2">>}],
+    {ok, Encoded2, Enc2} = nhttp_hpack:encode(Headers2, Enc1),
+    {ok, _, Dec2} = nhttp_hpack:decode(iolist_to_binary(Encoded2), Dec1),
+    Headers3 = [{<<"key">>, <<"v3">>}],
+    {ok, Encoded3, _} = nhttp_hpack:encode(Headers3, Enc2),
+    {ok, Decoded3, _} = nhttp_hpack:decode(iolist_to_binary(Encoded3), Dec2),
+    ?assertEqual(Headers3, Decoded3).
 
 static_table_additional_entries(_Config) ->
     Headers1 = [
@@ -749,99 +782,6 @@ static_table_additional_entries(_Config) ->
     ],
     roundtrip(Headers10).
 
-eviction_edge_case(_Config) ->
-    {ok, State0} = nhttp_hpack:new(72),
-    Headers1 = [{<<"aa">>, <<"bb">>}],
-    {ok, _, State1} = nhttp_hpack:encode(Headers1, State0),
-    ?assertEqual(36, nhttp_hpack:table_size(State1)),
-    Headers2 = [{<<"cc">>, <<"dd">>}],
-    {ok, _, State2} = nhttp_hpack:encode(Headers2, State1),
-    ?assertEqual(72, nhttp_hpack:table_size(State2)),
-    Headers3 = [{<<"ee">>, <<"ff">>}],
-    {ok, _, State3} = nhttp_hpack:encode(Headers3, State2),
-    ?assertEqual(72, nhttp_hpack:table_size(State3)).
-
-large_huffman_string(_Config) ->
-    LargeValue = list_to_binary(lists:duplicate(200, $a)),
-    Headers = [{<<"x-large">>, LargeValue}],
-    {ok, Enc0} = nhttp_hpack:new(),
-    {ok, Dec0} = nhttp_hpack:new(),
-    {ok, Encoded, _Enc1} = nhttp_hpack:encode(Headers, Enc0, #{huffman => true}),
-    {ok, Decoded, _Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Dec0),
-    ?assertEqual(Headers, Decoded).
-
-table_size_update_nonzero(_Config) ->
-    SizeUpdate = <<2#00111111, 97>>,
-    {ok, State0} = nhttp_hpack:new(4096),
-    {ok, [], State1} = nhttp_hpack:decode(SizeUpdate, State0),
-    Headers = [{<<":method">>, <<"GET">>}],
-    {ok, Enc0} = nhttp_hpack:new(128),
-    {ok, Encoded, _} = nhttp_hpack:encode(Headers, Enc0),
-    {ok, Decoded, _} = nhttp_hpack:decode(iolist_to_binary(Encoded), State1),
-    ?assertEqual(Headers, Decoded).
-
-entry_too_large_for_table(_Config) ->
-    {ok, State0} = nhttp_hpack:new(40),
-    Headers = [{<<"0123456789">>, <<"0123456789">>}],
-    {ok, _, State1} = nhttp_hpack:encode(Headers, State0),
-    ?assertEqual(0, nhttp_hpack:table_size(State1)).
-
-multiple_size_updates(_Config) ->
-    SizeUpdate64 = <<2#00111111, 33>>,
-    Data = <<SizeUpdate64/binary, SizeUpdate64/binary, 16#82>>,
-    {ok, State0} = nhttp_hpack:new(4096),
-    {ok, Decoded, _} = nhttp_hpack:decode(Data, State0),
-    ?assertEqual([{<<":method">>, <<"GET">>}], Decoded).
-
-dynamic_table_decode_reference(_Config) ->
-    AddEntry = <<16#40, 5, "x-key", 5, "value">>,
-    {ok, State0} = nhttp_hpack:new(),
-    {ok, _, State1} = nhttp_hpack:decode(AddEntry, State0),
-    RefEntry = <<16#BE>>,
-    {ok, Decoded, _} = nhttp_hpack:decode(RefEntry, State1),
-    ?assertEqual([{<<"x-key">>, <<"value">>}], Decoded).
-
-error_invalid_dynamic_index(_Config) ->
-    InvalidRef = <<16#BE>>,
-    {ok, State} = nhttp_hpack:new(),
-    ?assertEqual({error, invalid_table_index}, nhttp_hpack:decode(InvalidRef, State)).
-
-stale_entry_handling(_Config) ->
-    {ok, Enc0} = nhttp_hpack:new(50),
-    {ok, Dec0} = nhttp_hpack:new(50),
-    Headers1 = [{<<"key">>, <<"v1">>}],
-    {ok, Encoded1, Enc1} = nhttp_hpack:encode(Headers1, Enc0),
-    {ok, _, Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), Dec0),
-    Headers2 = [{<<"new">>, <<"v2">>}],
-    {ok, Encoded2, Enc2} = nhttp_hpack:encode(Headers2, Enc1),
-    {ok, _, Dec2} = nhttp_hpack:decode(iolist_to_binary(Encoded2), Dec1),
-    Headers3 = [{<<"key">>, <<"v3">>}],
-    {ok, Encoded3, _} = nhttp_hpack:encode(Headers3, Enc2),
-    {ok, Decoded3, _} = nhttp_hpack:decode(iolist_to_binary(Encoded3), Dec2),
-    ?assertEqual(Headers3, Decoded3).
-
-server_header_encoding(_Config) ->
-    Headers = [{<<"server">>, <<"nginx">>}],
-    roundtrip(Headers),
-    Headers2 = [{<<"server">>, <<>>}],
-    roundtrip(Headers2).
-
-transfer_encoding_header(_Config) ->
-    Headers = [{<<"transfer-encoding">>, <<"chunked">>}],
-    roundtrip(Headers),
-    Headers2 = [{<<"transfer-encoding">>, <<>>}],
-    roundtrip(Headers2).
-
-incomplete_string_error(_Config) ->
-    IncompleteData = <<16#40, 10, "hello">>,
-    {ok, State} = nhttp_hpack:new(),
-    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(IncompleteData, State)).
-
-incomplete_indexed_name_error(_Config) ->
-    IncompleteData = <<16#41>>,
-    {ok, State} = nhttp_hpack:new(),
-    ?assertEqual({error, incomplete_header_block}, nhttp_hpack:decode(IncompleteData, State)).
-
 static_table_name_matches(_Config) ->
     Headers1 = [
         {<<":scheme">>, <<"wss">>},
@@ -905,10 +845,53 @@ static_table_name_matches(_Config) ->
     ],
     roundtrip(Headers9).
 
-%%%-----------------------------------------------------------------------------
-%%% ENCODE LOWERCASE TESTS (RFC 9113 Section 8.2)
-%%%-----------------------------------------------------------------------------
+static_table_name_only_match(_Config) ->
+    Headers = [
+        {<<":authority">>, <<"custom.example.com">>},
+        {<<":status">>, <<"201">>},
+        {<<"content-type">>, <<"application/json">>},
+        {<<"cache-control">>, <<"max-age=3600">>}
+    ],
+    roundtrip(Headers).
 
+table_size_update_decoding(_Config) ->
+    {ok, Enc0} = nhttp_hpack:new(4096),
+    {ok, Dec0} = nhttp_hpack:new(4096),
+    Headers1 = [{<<"x-key">>, <<"x-value">>}],
+    {ok, Encoded1, Enc1} = nhttp_hpack:encode(Headers1, Enc0),
+    {ok, _, Dec1} = nhttp_hpack:decode(iolist_to_binary(Encoded1), Dec0),
+    {ok, Enc2} = nhttp_hpack:set_max_table_size(128, Enc1),
+    {ok, Dec2} = nhttp_hpack:set_max_table_size(128, Dec1),
+    {ok, Encoded2, _Enc3} = nhttp_hpack:encode(Headers1, Enc2),
+    {ok, Decoded, _Dec3} = nhttp_hpack:decode(iolist_to_binary(Encoded2), Dec2),
+    ?assertEqual(Headers1, Decoded).
+
+table_size_update_encoding(_Config) ->
+    SizeUpdate256 = <<2#00111111, 225, 1>>,
+    Data = <<SizeUpdate256/binary, 16#82>>,
+    {ok, State0} = nhttp_hpack:new(4096),
+    {ok, Decoded, _State1} = nhttp_hpack:decode(Data, State0),
+    ?assertEqual([{<<":method">>, <<"GET">>}], Decoded).
+
+table_size_update_nonzero(_Config) ->
+    SizeUpdate = <<2#00111111, 97>>,
+    {ok, State0} = nhttp_hpack:new(4096),
+    {ok, [], State1} = nhttp_hpack:decode(SizeUpdate, State0),
+    Headers = [{<<":method">>, <<"GET">>}],
+    {ok, Enc0} = nhttp_hpack:new(128),
+    {ok, Encoded, _} = nhttp_hpack:encode(Headers, Enc0),
+    {ok, Decoded, _} = nhttp_hpack:decode(iolist_to_binary(Encoded), State1),
+    ?assertEqual(Headers, Decoded).
+
+transfer_encoding_header(_Config) ->
+    Headers = [{<<"transfer-encoding">>, <<"chunked">>}],
+    roundtrip(Headers),
+    Headers2 = [{<<"transfer-encoding">>, <<>>}],
+    roundtrip(Headers2).
+
+%%%-----------------------------------------------------------------------------
+%% ENCODE LOWERCASE TESTS (RFC 9113 SECTION 8.2)
+%%%-----------------------------------------------------------------------------
 mixed_case_name_encodes_as_lowercase(_Config) ->
     Value = <<"text/html">>,
     ?assertEqual(
@@ -919,6 +902,17 @@ mixed_case_name_encodes_as_lowercase(_Config) ->
         encode_fresh([{<<"x-custom-field">>, Value}]),
         encode_fresh([{<<"X-Custom-Field">>, Value}])
     ).
+
+-doc """
+The second encode reaches the entry the first one inserted only when the
+table holds the lowercase name, so the one byte answers what the table holds.
+""".
+mixed_case_name_enters_the_table_lowercase(_Config) ->
+    {ok, State} = nhttp_hpack:new(),
+    {ok, _Encoded, State2} = nhttp_hpack:encode([{<<"X-Custom">>, <<"v">>}], State),
+    ?assert(nhttp_hpack:table_size(State2) > 0),
+    {ok, Again, _State3} = nhttp_hpack:encode([{<<"x-custom">>, <<"v">>}], State2),
+    ?assertEqual(<<2#1:1, 62:7>>, iolist_to_binary(Again)).
 
 mixed_case_name_hits_the_static_entry(_Config) ->
     {ok, State} = nhttp_hpack:new(),
@@ -947,18 +941,15 @@ mixed_case_name_round_trips_lowercase(_Config) ->
         Decoded
     ).
 
-%% The second encode reaches the entry the first one inserted only when the
-%% table holds the lowercase name, so the one byte answers what the table holds.
-mixed_case_name_enters_the_table_lowercase(_Config) ->
-    {ok, State} = nhttp_hpack:new(),
-    {ok, _Encoded, State2} = nhttp_hpack:encode([{<<"X-Custom">>, <<"v">>}], State),
-    ?assert(nhttp_hpack:table_size(State2) > 0),
-    {ok, Again, _State3} = nhttp_hpack:encode([{<<"x-custom">>, <<"v">>}], State2),
-    ?assertEqual(<<2#1:1, 62:7>>, iolist_to_binary(Again)).
-
 %%%-----------------------------------------------------------------------------
-%%% INDEX MAP TESTS
+%% INDEX MAP TESTS
 %%%-----------------------------------------------------------------------------
+allocation_per_request_is_flat(_Config) ->
+    {ok, State0} = nhttp_hpack:new(),
+    {State1, Words1} = allocated_words(fun() -> encode_apns_requests(1, 10000, State0) end),
+    {_State2, Words2} = allocated_words(fun() -> encode_apns_requests(10001, 20000, State1) end),
+    ct:log("words allocated: first window ~p, second window ~p", [Words1, Words2]),
+    ?assert(abs(Words2 - Words1) * 100 =< Words1).
 
 encoder_state_is_bounded(_Config) ->
     {ok, State0} = nhttp_hpack:new(),
@@ -983,6 +974,18 @@ evicted_key_is_absent(_Config) ->
     {ok, Encoded, _State3} = nhttp_hpack:encode([{<<"aa">>, <<"bb">>}], State2),
     ?assertMatch(<<2#01:2, 0:6, _/binary>>, iolist_to_binary(Encoded)).
 
+rebound_field_survives_eviction() ->
+    {ok, State0} = nhttp_hpack:new(72),
+    Literal = <<2#01:2, 0:6, 2, "aa", 2, "bb">>,
+    {ok, _, State1} = nhttp_hpack:decode(<<Literal/binary, Literal/binary>>, State0),
+    ?assertEqual(#{{<<"aa">>, <<"bb">>} => 1}, hpack_field(full_index, State1)),
+    {ok, _, State2} = nhttp_hpack:decode(<<2#01:2, 0:6, 2, "cc", 2, "dd">>, State1),
+    ?assertEqual(
+        #{{<<"aa">>, <<"bb">>} => 1, {<<"cc">>, <<"dd">>} => 2},
+        hpack_field(full_index, State2)
+    ),
+    ?assertEqual(#{<<"aa">> => 1, <<"cc">> => 2}, hpack_field(name_index, State2)).
+
 rebound_key_survives_eviction(_Config) ->
     rebound_name_survives_eviction(),
     rebound_field_survives_eviction().
@@ -1000,81 +1003,12 @@ rebound_name_survives_eviction() ->
     {ok, Encoded, _State3} = nhttp_hpack:encode([{<<"aa">>, <<"dd">>}], State2),
     ?assertMatch(<<2#01:2, 63:6, 0, _/binary>>, iolist_to_binary(Encoded)).
 
-rebound_field_survives_eviction() ->
-    {ok, State0} = nhttp_hpack:new(72),
-    Literal = <<2#01:2, 0:6, 2, "aa", 2, "bb">>,
-    {ok, _, State1} = nhttp_hpack:decode(<<Literal/binary, Literal/binary>>, State0),
-    ?assertEqual(#{{<<"aa">>, <<"bb">>} => 1}, hpack_field(full_index, State1)),
-    {ok, _, State2} = nhttp_hpack:decode(<<2#01:2, 0:6, 2, "cc", 2, "dd">>, State1),
-    ?assertEqual(
-        #{{<<"aa">>, <<"bb">>} => 1, {<<"cc">>, <<"dd">>} => 2},
-        hpack_field(full_index, State2)
-    ),
-    ?assertEqual(#{<<"aa">> => 1, <<"cc">> => 2}, hpack_field(name_index, State2)).
-
-allocation_per_request_is_flat(_Config) ->
-    {ok, State0} = nhttp_hpack:new(),
-    {State1, Words1} = allocated_words(fun() -> encode_apns_requests(1, 10000, State0) end),
-    {_State2, Words2} = allocated_words(fun() -> encode_apns_requests(10001, 20000, State1) end),
-    ct:log("words allocated: first window ~p, second window ~p", [Words1, Words2]),
-    ?assert(abs(Words2 - Words1) * 100 =< Words1).
-
 %%%-----------------------------------------------------------------------------
-%%% INDEX POLICY TESTS
+%% INDEX POLICY TESTS
 %%%-----------------------------------------------------------------------------
-
-no_index_emits_literal_without_indexing(_Config) ->
-    Policy = #{no_index => [<<":path">>, <<"apns-id">>]},
-    {ok, State0} = nhttp_hpack:new(4096, Policy),
-    Headers = [{<<":path">>, <<"/3/device/ab">>}, {<<"apns-id">>, <<"id-1">>}],
-    {ok, Encoded, State1} = nhttp_hpack:encode(Headers, State0),
-    ?assertEqual(
-        <<2#0000:4, 4:4, 12, "/3/device/ab", 2#0000:4, 0:4, 7, "apns-id", 4, "id-1">>,
-        iolist_to_binary(Encoded)
-    ),
-    ?assertEqual(0, nhttp_hpack:table_size(State1)),
-    ?assertEqual(0, nhttp_hpack:table_entries(State1)),
-    {ok, Decoder0} = nhttp_hpack:new(),
-    {ok, Decoded, Decoder1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Decoder0),
-    ?assertEqual(Headers, Decoded),
-    ?assertEqual(0, nhttp_hpack:table_entries(Decoder1)).
-
-never_index_emits_literal_never_indexed(_Config) ->
-    Policy = #{never_index => [<<"authorization">>, <<"x-secret">>]},
-    {ok, State0} = nhttp_hpack:new(4096, Policy),
-    Headers = [{<<"authorization">>, <<"bearer t">>}, {<<"x-secret">>, <<"s">>}],
-    {ok, Encoded, State1} = nhttp_hpack:encode(Headers, State0),
-    ?assertEqual(
-        <<2#0001:4, 15:4, 8, 8, "bearer t", 2#0001:4, 0:4, 8, "x-secret", 1, "s">>,
-        iolist_to_binary(Encoded)
-    ),
-    ?assertEqual(0, nhttp_hpack:table_size(State1)),
-    ?assertEqual(0, nhttp_hpack:table_entries(State1)),
-    {ok, Decoder0} = nhttp_hpack:new(),
-    {ok, Decoded, Decoder1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Decoder0),
-    ?assertEqual(Headers, Decoded),
-    ?assertEqual(0, nhttp_hpack:table_entries(Decoder1)).
-
-unlisted_name_encodes_as_before(_Config) ->
-    Policy = #{no_index => [<<":path">>], never_index => [<<"authorization">>]},
-    {ok, Plain0} = nhttp_hpack:new(4096),
-    {ok, Policed0} = nhttp_hpack:new(4096, Policy),
-    Headers = [
-        Header
-     || {Name, _} = Header <- apns_request(1),
-        Name =/= <<":path">>,
-        Name =/= <<"authorization">>
-    ],
-    {ok, Plain1, PlainState1} = nhttp_hpack:encode(Headers, Plain0),
-    {ok, Policed1, PolicedState1} = nhttp_hpack:encode(Headers, Policed0),
-    ?assertEqual(iolist_to_binary(Plain1), iolist_to_binary(Policed1)),
-    {ok, Plain2, PlainState2} = nhttp_hpack:encode(Headers, PlainState1),
-    {ok, Policed2, PolicedState2} = nhttp_hpack:encode(Headers, PolicedState1),
-    ?assertEqual(iolist_to_binary(Plain2), iolist_to_binary(Policed2)),
-    ?assertEqual(nhttp_hpack:table_size(PlainState2), nhttp_hpack:table_size(PolicedState2)),
-    ?assertEqual(
-        nhttp_hpack:table_entries(PlainState2), nhttp_hpack:table_entries(PolicedState2)
-    ).
+authorization_survives_unique_paths(_Config) ->
+    {ok, State0} = nhttp_hpack:new(4096, #{no_index => [<<":path">>, <<"apns-id">>]}),
+    ?assertEqual(none, first_literal_authorization(1000, State0)).
 
 encode_rfc_c3_sequence_with_policy(_Config) ->
     {ok, Empty} = nhttp_hpack:new(4096, #{}),
@@ -1082,18 +1016,6 @@ encode_rfc_c3_sequence_with_policy(_Config) ->
     Policy = #{no_index => [<<"apns-id">>], never_index => [<<"authorization">>]},
     {ok, Absent} = nhttp_hpack:new(4096, Policy),
     encode_sequence(#{huffman => false}, rfc_c3_expected(), Absent).
-
-authorization_survives_unique_paths(_Config) ->
-    {ok, State0} = nhttp_hpack:new(4096, #{no_index => [<<":path">>, <<"apns-id">>]}),
-    ?assertEqual(none, first_literal_authorization(1000, State0)).
-
-%% HPACK evicts in insertion order (RFC 7541 Section 4.4), so one unique field
-%% that still inserts pushes every constant entry out once the table fills.
-path_only_policy_turns_the_table_over(_Config) ->
-    {ok, State0} = nhttp_hpack:new(4096, #{no_index => [<<":path">>]}),
-    {literal, N} = first_literal_authorization(1000, State0),
-    ct:log("authorization re-emitted as a literal at request ~p", [N]),
-    ?assert(N > 2).
 
 first_literal_authorization(To, State0) ->
     Positions = record_positions(hpack),
@@ -1122,6 +1044,38 @@ is_indexed_field(<<2#1:1, Index:7>>) -> Index >= 62 andalso Index =< 126;
 is_indexed_field(<<2#1:1, 127:7, _:8>>) -> true;
 is_indexed_field(_) -> false.
 
+never_index_emits_literal_never_indexed(_Config) ->
+    Policy = #{never_index => [<<"authorization">>, <<"x-secret">>]},
+    {ok, State0} = nhttp_hpack:new(4096, Policy),
+    Headers = [{<<"authorization">>, <<"bearer t">>}, {<<"x-secret">>, <<"s">>}],
+    {ok, Encoded, State1} = nhttp_hpack:encode(Headers, State0),
+    ?assertEqual(
+        <<2#0001:4, 15:4, 8, 8, "bearer t", 2#0001:4, 0:4, 8, "x-secret", 1, "s">>,
+        iolist_to_binary(Encoded)
+    ),
+    ?assertEqual(0, nhttp_hpack:table_size(State1)),
+    ?assertEqual(0, nhttp_hpack:table_entries(State1)),
+    {ok, Decoder0} = nhttp_hpack:new(),
+    {ok, Decoded, Decoder1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Decoder0),
+    ?assertEqual(Headers, Decoded),
+    ?assertEqual(0, nhttp_hpack:table_entries(Decoder1)).
+
+no_index_emits_literal_without_indexing(_Config) ->
+    Policy = #{no_index => [<<":path">>, <<"apns-id">>]},
+    {ok, State0} = nhttp_hpack:new(4096, Policy),
+    Headers = [{<<":path">>, <<"/3/device/ab">>}, {<<"apns-id">>, <<"id-1">>}],
+    {ok, Encoded, State1} = nhttp_hpack:encode(Headers, State0),
+    ?assertEqual(
+        <<2#0000:4, 4:4, 12, "/3/device/ab", 2#0000:4, 0:4, 7, "apns-id", 4, "id-1">>,
+        iolist_to_binary(Encoded)
+    ),
+    ?assertEqual(0, nhttp_hpack:table_size(State1)),
+    ?assertEqual(0, nhttp_hpack:table_entries(State1)),
+    {ok, Decoder0} = nhttp_hpack:new(),
+    {ok, Decoded, Decoder1} = nhttp_hpack:decode(iolist_to_binary(Encoded), Decoder0),
+    ?assertEqual(Headers, Decoded),
+    ?assertEqual(0, nhttp_hpack:table_entries(Decoder1)).
+
 no_index_keeps_static_name_reference(_Config) ->
     {ok, State0} = nhttp_hpack:new(4096, #{no_index => [<<":path">>]}),
     Path = <<"/3/device/0123456789abcdef">>,
@@ -1131,18 +1085,25 @@ no_index_keeps_static_name_reference(_Config) ->
     ?assertEqual(<<2#1:1, 4:7>>, iolist_to_binary(Root)),
     ?assertEqual(0, nhttp_hpack:table_entries(State2)).
 
-table_entries_tracks_insertions_and_evictions(_Config) ->
-    {ok, State0} = nhttp_hpack:new(72),
-    {ok, _, State1} = nhttp_hpack:encode([{<<"aa">>, <<"bb">>}], State0),
-    ?assertEqual({1, 36}, {nhttp_hpack:table_entries(State1), nhttp_hpack:table_size(State1)}),
-    {ok, _, State2} = nhttp_hpack:encode([{<<"cc">>, <<"dd">>}], State1),
-    ?assertEqual({2, 72}, {nhttp_hpack:table_entries(State2), nhttp_hpack:table_size(State2)}),
-    {ok, _, State3} = nhttp_hpack:encode([{<<"ee">>, <<"ff">>}], State2),
-    ?assertEqual({2, 72}, {nhttp_hpack:table_entries(State3), nhttp_hpack:table_size(State3)}),
-    {ok, State4} = nhttp_hpack:set_max_table_size(36, State3),
-    ?assertEqual({1, 36}, {nhttp_hpack:table_entries(State4), nhttp_hpack:table_size(State4)}),
-    {ok, State5} = nhttp_hpack:set_max_table_size(0, State4),
-    ?assertEqual({0, 0}, {nhttp_hpack:table_entries(State5), nhttp_hpack:table_size(State5)}).
+-doc """
+HPACK evicts in insertion order (RFC 7541 Section 4.4), so one unique field
+that still inserts pushes every constant entry out once the table fills.
+""".
+path_only_policy_turns_the_table_over(_Config) ->
+    {ok, State0} = nhttp_hpack:new(4096, #{no_index => [<<":path">>]}),
+    {literal, N} = first_literal_authorization(1000, State0),
+    ct:log("authorization re-emitted as a literal at request ~p", [N]),
+    ?assert(N > 2).
+
+policy_names_are_lowercased_and_never_index_wins(_Config) ->
+    Policy = #{no_index => [<<"X-Token">>], never_index => [<<"x-token">>]},
+    {ok, State0} = nhttp_hpack:new(4096, Policy),
+    {ok, Encoded, State1} = nhttp_hpack:encode([{<<"X-Token">>, <<"v">>}], State0),
+    ?assertEqual(<<2#0001:4, 0:4, 7, "x-token", 1, "v">>, iolist_to_binary(Encoded)),
+    ?assertEqual(0, nhttp_hpack:table_entries(State1)),
+    {ok, Lower} = nhttp_hpack:new(4096, #{no_index => [<<"X-Path">>]}),
+    {ok, Plain, _} = nhttp_hpack:encode([{<<"x-path">>, <<"/">>}], Lower),
+    ?assertEqual(<<2#0000:4, 0:4, 6, "x-path", 1, "/">>, iolist_to_binary(Plain)).
 
 policy_state_is_flat(_Config) ->
     {ok, Both0} = nhttp_hpack:new(4096, #{no_index => [<<":path">>, <<"apns-id">>]}),
@@ -1158,60 +1119,73 @@ policy_state_is_flat(_Config) ->
     ct:log("state words with the path unindexed: ~p", [[PathWords1, PathWords2]]),
     ?assert(abs(PathWords2 - PathWords1) =< erts_debug:flat_size(apns_request(1))).
 
-policy_names_are_lowercased_and_never_index_wins(_Config) ->
-    Policy = #{no_index => [<<"X-Token">>], never_index => [<<"x-token">>]},
-    {ok, State0} = nhttp_hpack:new(4096, Policy),
-    {ok, Encoded, State1} = nhttp_hpack:encode([{<<"X-Token">>, <<"v">>}], State0),
-    ?assertEqual(<<2#0001:4, 0:4, 7, "x-token", 1, "v">>, iolist_to_binary(Encoded)),
-    ?assertEqual(0, nhttp_hpack:table_entries(State1)),
-    {ok, Lower} = nhttp_hpack:new(4096, #{no_index => [<<"X-Path">>]}),
-    {ok, Plain, _} = nhttp_hpack:encode([{<<"x-path">>, <<"/">>}], Lower),
-    ?assertEqual(<<2#0000:4, 0:4, 6, "x-path", 1, "/">>, iolist_to_binary(Plain)).
+table_entries_tracks_insertions_and_evictions(_Config) ->
+    {ok, State0} = nhttp_hpack:new(72),
+    {ok, _, State1} = nhttp_hpack:encode([{<<"aa">>, <<"bb">>}], State0),
+    ?assertEqual({1, 36}, {nhttp_hpack:table_entries(State1), nhttp_hpack:table_size(State1)}),
+    {ok, _, State2} = nhttp_hpack:encode([{<<"cc">>, <<"dd">>}], State1),
+    ?assertEqual({2, 72}, {nhttp_hpack:table_entries(State2), nhttp_hpack:table_size(State2)}),
+    {ok, _, State3} = nhttp_hpack:encode([{<<"ee">>, <<"ff">>}], State2),
+    ?assertEqual({2, 72}, {nhttp_hpack:table_entries(State3), nhttp_hpack:table_size(State3)}),
+    {ok, State4} = nhttp_hpack:set_max_table_size(36, State3),
+    ?assertEqual({1, 36}, {nhttp_hpack:table_entries(State4), nhttp_hpack:table_size(State4)}),
+    {ok, State5} = nhttp_hpack:set_max_table_size(0, State4),
+    ?assertEqual({0, 0}, {nhttp_hpack:table_entries(State5), nhttp_hpack:table_size(State5)}).
+
+unlisted_name_encodes_as_before(_Config) ->
+    Policy = #{no_index => [<<":path">>], never_index => [<<"authorization">>]},
+    {ok, Plain0} = nhttp_hpack:new(4096),
+    {ok, Policed0} = nhttp_hpack:new(4096, Policy),
+    Headers = [
+        Header
+     || {Name, _} = Header <- apns_request(1),
+        Name =/= <<":path">>,
+        Name =/= <<"authorization">>
+    ],
+    {ok, Plain1, PlainState1} = nhttp_hpack:encode(Headers, Plain0),
+    {ok, Policed1, PolicedState1} = nhttp_hpack:encode(Headers, Policed0),
+    ?assertEqual(iolist_to_binary(Plain1), iolist_to_binary(Policed1)),
+    {ok, Plain2, PlainState2} = nhttp_hpack:encode(Headers, PlainState1),
+    {ok, Policed2, PolicedState2} = nhttp_hpack:encode(Headers, PolicedState1),
+    ?assertEqual(iolist_to_binary(Plain2), iolist_to_binary(Policed2)),
+    ?assertEqual(nhttp_hpack:table_size(PlainState2), nhttp_hpack:table_size(PolicedState2)),
+    ?assertEqual(
+        nhttp_hpack:table_entries(PlainState2), nhttp_hpack:table_entries(PolicedState2)
+    ).
 
 %%%-----------------------------------------------------------------------------
-%%% HELPERS
+%% HELPERS
 %%%-----------------------------------------------------------------------------
+allocated_since(undefined, _Info) ->
+    0;
+allocated_since(PrevEnd, Info) ->
+    {heap_size, Used} = lists:keyfind(heap_size, 1, Info),
+    {mbuf_size, Mbuf} = lists:keyfind(mbuf_size, 1, Info),
+    Used + Mbuf - PrevEnd.
 
-encode_fresh(Headers) ->
-    {ok, State} = nhttp_hpack:new(),
-    {ok, Encoded, _State2} = nhttp_hpack:encode(Headers, State),
-    iolist_to_binary(Encoded).
-
-roundtrip(Headers) ->
-    {ok, EncState} = nhttp_hpack:new(),
-    {ok, DecState} = nhttp_hpack:new(),
-    {ok, Encoded, _EncState2} = nhttp_hpack:encode(Headers, EncState),
-    EncodedBin = iolist_to_binary(Encoded),
-    {ok, Decoded, _DecState2} = nhttp_hpack:decode(EncodedBin, DecState),
-    ?assertEqual(Headers, Decoded).
-
-roundtrip_huffman(Headers) ->
-    {ok, EncState} = nhttp_hpack:new(),
-    {ok, DecState} = nhttp_hpack:new(),
-    {ok, Encoded, _EncState2} = nhttp_hpack:encode(Headers, EncState, #{huffman => true}),
-    EncodedBin = iolist_to_binary(Encoded),
-    {ok, Decoded, _DecState2} = nhttp_hpack:decode(EncodedBin, DecState),
-    ?assertEqual(Headers, Decoded).
-
-test_int_roundtrip(Value) ->
-    LongValue = list_to_binary(lists:duplicate(Value, $x)),
-    Headers = [{<<"x">>, LongValue}],
-    roundtrip(Headers).
-
-hpack_field(Field, State) ->
-    element(maps:get(Field, record_positions(hpack)), State).
-
-record_positions(Record) ->
-    Beam = filename:join([code:lib_dir(nhttp_lib), "ebin", "nhttp_hpack.beam"]),
-    {ok, {nhttp_hpack, [{abstract_code, {raw_abstract_v1, Forms}}]}} =
-        beam_lib:chunks(Beam, [abstract_code]),
-    [Fields] = [Fs || {attribute, _, record, {R, Fs}} <- Forms, R =:= Record],
-    Names = [record_field_name(Field) || Field <- Fields],
-    maps:from_list(lists:zip(Names, lists:seq(2, length(Names) + 1))).
-
-record_field_name({typed_record_field, Field, _Type}) -> record_field_name(Field);
-record_field_name({record_field, _, {atom, _, Name}}) -> Name;
-record_field_name({record_field, _, {atom, _, Name}, _Default}) -> Name.
+allocated_words(Fun) ->
+    Parent = self(),
+    {Pid, Ref} = spawn_monitor(fun() ->
+        receive
+            go -> ok
+        end,
+        true = erlang:garbage_collect(),
+        Result = Fun(),
+        true = erlang:garbage_collect(),
+        Parent ! {result, self(), Result}
+    end),
+    Session = trace:session_create(hpack_allocation, self(), []),
+    1 = trace:process(Session, Pid, true, [garbage_collection]),
+    Pid ! go,
+    Result =
+        receive
+            {result, Pid, R} -> R
+        end,
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> ok
+    end,
+    true = trace:session_destroy(Session),
+    {Result, sum_gc_allocations(Pid, undefined, 0)}.
 
 apns_request(N) ->
     Token = binary:encode_hex(<<N:256>>, lowercase),
@@ -1240,6 +1214,14 @@ encode_apns_requests(From, To, State) ->
     {ok, _, State1} = nhttp_hpack:encode(apns_request(From), State),
     encode_apns_requests(From + 1, To, State1).
 
+encode_fresh(Headers) ->
+    {ok, State} = nhttp_hpack:new(),
+    {ok, Encoded, _State2} = nhttp_hpack:encode(Headers, State),
+    iolist_to_binary(Encoded).
+
+hpack_field(Field, State) ->
+    element(maps:get(Field, record_positions(hpack)), State).
+
 max_state_words(From, To, State) ->
     max_state_words(From, To, State, 0).
 
@@ -1249,29 +1231,33 @@ max_state_words(From, To, State, Max) ->
     {ok, _, State1} = nhttp_hpack:encode(apns_request(From), State),
     max_state_words(From + 1, To, State1, max(Max, erts_debug:flat_size(State1))).
 
-allocated_words(Fun) ->
-    Parent = self(),
-    {Pid, Ref} = spawn_monitor(fun() ->
-        receive
-            go -> ok
-        end,
-        true = erlang:garbage_collect(),
-        Result = Fun(),
-        true = erlang:garbage_collect(),
-        Parent ! {result, self(), Result}
-    end),
-    Session = trace:session_create(hpack_allocation, self(), []),
-    1 = trace:process(Session, Pid, true, [garbage_collection]),
-    Pid ! go,
-    Result =
-        receive
-            {result, Pid, R} -> R
-        end,
-    receive
-        {'DOWN', Ref, process, Pid, normal} -> ok
-    end,
-    true = trace:session_destroy(Session),
-    {Result, sum_gc_allocations(Pid, undefined, 0)}.
+record_field_name({typed_record_field, Field, _Type}) -> record_field_name(Field);
+record_field_name({record_field, _, {atom, _, Name}}) -> Name;
+record_field_name({record_field, _, {atom, _, Name}, _Default}) -> Name.
+
+record_positions(Record) ->
+    Beam = filename:join([code:lib_dir(nhttp_lib), "ebin", "nhttp_hpack.beam"]),
+    {ok, {nhttp_hpack, [{abstract_code, {raw_abstract_v1, Forms}}]}} =
+        beam_lib:chunks(Beam, [abstract_code]),
+    [Fields] = [Fs || {attribute, _, record, {R, Fs}} <- Forms, R =:= Record],
+    Names = [record_field_name(Field) || Field <- Fields],
+    maps:from_list(lists:zip(Names, lists:seq(2, length(Names) + 1))).
+
+roundtrip(Headers) ->
+    {ok, EncState} = nhttp_hpack:new(),
+    {ok, DecState} = nhttp_hpack:new(),
+    {ok, Encoded, _EncState2} = nhttp_hpack:encode(Headers, EncState),
+    EncodedBin = iolist_to_binary(Encoded),
+    {ok, Decoded, _DecState2} = nhttp_hpack:decode(EncodedBin, DecState),
+    ?assertEqual(Headers, Decoded).
+
+roundtrip_huffman(Headers) ->
+    {ok, EncState} = nhttp_hpack:new(),
+    {ok, DecState} = nhttp_hpack:new(),
+    {ok, Encoded, _EncState2} = nhttp_hpack:encode(Headers, EncState, #{huffman => true}),
+    EncodedBin = iolist_to_binary(Encoded),
+    {ok, Decoded, _DecState2} = nhttp_hpack:decode(EncodedBin, DecState),
+    ?assertEqual(Headers, Decoded).
 
 sum_gc_allocations(Pid, PrevEnd, Sum) ->
     receive
@@ -1284,9 +1270,7 @@ sum_gc_allocations(Pid, PrevEnd, Sum) ->
         Sum
     end.
 
-allocated_since(undefined, _Info) ->
-    0;
-allocated_since(PrevEnd, Info) ->
-    {heap_size, Used} = lists:keyfind(heap_size, 1, Info),
-    {mbuf_size, Mbuf} = lists:keyfind(mbuf_size, 1, Info),
-    Used + Mbuf - PrevEnd.
+test_int_roundtrip(Value) ->
+    LongValue = list_to_binary(lists:duplicate(Value, $x)),
+    Headers = [{<<"x">>, LongValue}],
+    roundtrip(Headers).

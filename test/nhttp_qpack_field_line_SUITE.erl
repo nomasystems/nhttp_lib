@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         {group, prefix},
@@ -22,6 +21,15 @@ all() ->
         {group, error_handling},
         {group, trailing_data}
     ].
+
+end_per_group(_Group, _Config) ->
+    ok.
+
+end_per_suite(_Config) ->
+    ok.
+
+end_per_testcase(_TestCase, _Config) ->
+    ok.
 
 groups() ->
     [
@@ -68,46 +76,18 @@ groups() ->
         ]}
     ].
 
-init_per_suite(Config) ->
-    Config.
-
-end_per_suite(_Config) ->
-    ok.
-
 init_per_group(_Group, Config) ->
     Config.
 
-end_per_group(_Group, _Config) ->
-    ok.
+init_per_suite(Config) ->
+    Config.
 
 init_per_testcase(_TestCase, Config) ->
     Config.
 
-end_per_testcase(_TestCase, _Config) ->
-    ok.
-
 %%%-----------------------------------------------------------------------------
-%%% PREFIX TESTS
+%% PREFIX TESTS
 %%%-----------------------------------------------------------------------------
-
-prefix_ric_zero(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_field_line:encode_prefix(0, 0, 128)
-    ),
-    {ok, Prefix, <<>>} =
-        nhttp_qpack_field_line:decode_prefix(Encoded, 128, 0),
-    ?assertEqual(0, maps:get(required_insert_count, Prefix)),
-    ?assertEqual(0, maps:get(base, Prefix)).
-
-prefix_ric_base_equal(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_field_line:encode_prefix(5, 5, 128)
-    ),
-    {ok, Prefix, <<>>} =
-        nhttp_qpack_field_line:decode_prefix(Encoded, 128, 10),
-    ?assertEqual(5, maps:get(required_insert_count, Prefix)),
-    ?assertEqual(5, maps:get(base, Prefix)).
-
 prefix_base_greater(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_field_line:encode_prefix(5, 8, 128)
@@ -125,6 +105,33 @@ prefix_base_less(_Config) ->
         nhttp_qpack_field_line:decode_prefix(Encoded, 128, 10),
     ?assertEqual(5, maps:get(required_insert_count, Prefix)),
     ?assertEqual(3, maps:get(base, Prefix)).
+
+prefix_invalid_ric(_Config) ->
+    Encoded = iolist_to_binary(
+        nhttp_qpack_field_line:encode_prefix(3, 3, 128)
+    ),
+    ?assertEqual(
+        {error, invalid_required_insert_count},
+        nhttp_qpack_field_line:decode_prefix(Encoded, 1, 0)
+    ).
+
+prefix_ric_base_equal(_Config) ->
+    Encoded = iolist_to_binary(
+        nhttp_qpack_field_line:encode_prefix(5, 5, 128)
+    ),
+    {ok, Prefix, <<>>} =
+        nhttp_qpack_field_line:decode_prefix(Encoded, 128, 10),
+    ?assertEqual(5, maps:get(required_insert_count, Prefix)),
+    ?assertEqual(5, maps:get(base, Prefix)).
+
+prefix_ric_zero(_Config) ->
+    Encoded = iolist_to_binary(
+        nhttp_qpack_field_line:encode_prefix(0, 0, 128)
+    ),
+    {ok, Prefix, <<>>} =
+        nhttp_qpack_field_line:decode_prefix(Encoded, 128, 0),
+    ?assertEqual(0, maps:get(required_insert_count, Prefix)),
+    ?assertEqual(0, maps:get(base, Prefix)).
 
 prefix_roundtrip(_Config) ->
     Cases = [
@@ -154,30 +161,9 @@ prefix_roundtrip(_Config) ->
         Cases
     ).
 
-prefix_invalid_ric(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_field_line:encode_prefix(3, 3, 128)
-    ),
-    ?assertEqual(
-        {error, invalid_required_insert_count},
-        nhttp_qpack_field_line:decode_prefix(Encoded, 1, 0)
-    ).
-
 %%%-----------------------------------------------------------------------------
-%%% INDEXED TESTS
+%% INDEXED TESTS
 %%%-----------------------------------------------------------------------------
-
-indexed_static(_Config) ->
-    Encoded = iolist_to_binary(
-        nhttp_qpack_field_line:encode_representation(
-            {indexed, static, 17}, false
-        )
-    ),
-    ?assertEqual(
-        {ok, {indexed, static, 17}, <<>>},
-        nhttp_qpack_field_line:decode_representation(Encoded)
-    ).
-
 indexed_dynamic(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_field_line:encode_representation(
@@ -187,36 +173,6 @@ indexed_dynamic(_Config) ->
     ?assertEqual(
         {ok, {indexed, dynamic, 3}, <<>>},
         nhttp_qpack_field_line:decode_representation(Encoded)
-    ).
-
-indexed_roundtrip(_Config) ->
-    Cases = [
-        {indexed, static, 0},
-        {indexed, static, 1},
-        {indexed, static, 62},
-        {indexed, static, 63},
-        {indexed, static, 100},
-        {indexed, dynamic, 0},
-        {indexed, dynamic, 1},
-        {indexed, dynamic, 62},
-        {indexed, dynamic, 63},
-        {indexed, dynamic, 200}
-    ],
-    lists:foreach(
-        fun(Rep) ->
-            Encoded = iolist_to_binary(
-                nhttp_qpack_field_line:encode_representation(
-                    Rep, false
-                )
-            ),
-            ?assertEqual(
-                {ok, Rep, <<>>},
-                nhttp_qpack_field_line:decode_representation(
-                    Encoded
-                )
-            )
-        end,
-        Cases
     ).
 
 indexed_post_base(_Config) ->
@@ -250,36 +206,52 @@ indexed_post_base_roundtrip(_Config) ->
         Indices
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% LITERAL NAME REF TESTS
-%%%-----------------------------------------------------------------------------
+indexed_roundtrip(_Config) ->
+    Cases = [
+        {indexed, static, 0},
+        {indexed, static, 1},
+        {indexed, static, 62},
+        {indexed, static, 63},
+        {indexed, static, 100},
+        {indexed, dynamic, 0},
+        {indexed, dynamic, 1},
+        {indexed, dynamic, 62},
+        {indexed, dynamic, 63},
+        {indexed, dynamic, 200}
+    ],
+    lists:foreach(
+        fun(Rep) ->
+            Encoded = iolist_to_binary(
+                nhttp_qpack_field_line:encode_representation(
+                    Rep, false
+                )
+            ),
+            ?assertEqual(
+                {ok, Rep, <<>>},
+                nhttp_qpack_field_line:decode_representation(
+                    Encoded
+                )
+            )
+        end,
+        Cases
+    ).
 
-literal_name_ref_static(_Config) ->
-    Rep = {literal_name_ref, static, 17, <<"GET">>, false},
+indexed_static(_Config) ->
     Encoded = iolist_to_binary(
         nhttp_qpack_field_line:encode_representation(
-            Rep, false
+            {indexed, static, 17}, false
         )
     ),
     ?assertEqual(
-        {ok, Rep, <<>>},
+        {ok, {indexed, static, 17}, <<>>},
         nhttp_qpack_field_line:decode_representation(Encoded)
     ).
 
+%%%-----------------------------------------------------------------------------
+%% LITERAL NAME REF TESTS
+%%%-----------------------------------------------------------------------------
 literal_name_ref_dynamic(_Config) ->
     Rep = {literal_name_ref, dynamic, 0, <<"test">>, false},
-    Encoded = iolist_to_binary(
-        nhttp_qpack_field_line:encode_representation(
-            Rep, false
-        )
-    ),
-    ?assertEqual(
-        {ok, Rep, <<>>},
-        nhttp_qpack_field_line:decode_representation(Encoded)
-    ).
-
-literal_name_ref_never_indexed(_Config) ->
-    Rep = {literal_name_ref, static, 17, <<"GET">>, true},
     Encoded = iolist_to_binary(
         nhttp_qpack_field_line:encode_representation(
             Rep, false
@@ -300,6 +272,18 @@ literal_name_ref_huffman(_Config) ->
     {ok, Decoded, <<>>} =
         nhttp_qpack_field_line:decode_representation(Encoded),
     ?assertEqual(Rep, Decoded).
+
+literal_name_ref_never_indexed(_Config) ->
+    Rep = {literal_name_ref, static, 17, <<"GET">>, true},
+    Encoded = iolist_to_binary(
+        nhttp_qpack_field_line:encode_representation(
+            Rep, false
+        )
+    ),
+    ?assertEqual(
+        {ok, Rep, <<>>},
+        nhttp_qpack_field_line:decode_representation(Encoded)
+    ).
 
 literal_name_ref_roundtrip(_Config) ->
     Cases = [
@@ -327,10 +311,21 @@ literal_name_ref_roundtrip(_Config) ->
         Cases
     ).
 
-%%%-----------------------------------------------------------------------------
-%%% LITERAL POST BASE TESTS
-%%%-----------------------------------------------------------------------------
+literal_name_ref_static(_Config) ->
+    Rep = {literal_name_ref, static, 17, <<"GET">>, false},
+    Encoded = iolist_to_binary(
+        nhttp_qpack_field_line:encode_representation(
+            Rep, false
+        )
+    ),
+    ?assertEqual(
+        {ok, Rep, <<>>},
+        nhttp_qpack_field_line:decode_representation(Encoded)
+    ).
 
+%%%-----------------------------------------------------------------------------
+%% LITERAL POST BASE TESTS
+%%%-----------------------------------------------------------------------------
 literal_post_base_name_ref(_Config) ->
     Rep = {literal_post_base_name_ref, 0, <<"val">>, false},
     Encoded = iolist_to_binary(
@@ -381,21 +376,8 @@ literal_post_base_roundtrip(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% LITERAL TESTS
+%% LITERAL TESTS
 %%%-----------------------------------------------------------------------------
-
-literal_plain(_Config) ->
-    Rep = {literal, <<"custom-header">>, <<"custom-value">>, false},
-    Encoded = iolist_to_binary(
-        nhttp_qpack_field_line:encode_representation(
-            Rep, false
-        )
-    ),
-    ?assertEqual(
-        {ok, Rep, <<>>},
-        nhttp_qpack_field_line:decode_representation(Encoded)
-    ).
-
 literal_huffman(_Config) ->
     Rep = {literal, <<"custom-header">>, <<"custom-value">>, false},
     Encoded = iolist_to_binary(
@@ -409,6 +391,18 @@ literal_huffman(_Config) ->
 
 literal_never_indexed(_Config) ->
     Rep = {literal, <<"custom-header">>, <<"custom-value">>, true},
+    Encoded = iolist_to_binary(
+        nhttp_qpack_field_line:encode_representation(
+            Rep, false
+        )
+    ),
+    ?assertEqual(
+        {ok, Rep, <<>>},
+        nhttp_qpack_field_line:decode_representation(Encoded)
+    ).
+
+literal_plain(_Config) ->
+    Rep = {literal, <<"custom-header">>, <<"custom-value">>, false},
     Encoded = iolist_to_binary(
         nhttp_qpack_field_line:encode_representation(
             Rep, false
@@ -445,13 +439,18 @@ literal_roundtrip(_Config) ->
     ).
 
 %%%-----------------------------------------------------------------------------
-%%% ERROR HANDLING TESTS
+%% ERROR HANDLING TESTS
 %%%-----------------------------------------------------------------------------
-
 decode_empty(_Config) ->
     ?assertEqual(
         {error, incomplete},
         nhttp_qpack_field_line:decode_representation(<<>>)
+    ).
+
+decode_prefix_empty(_Config) ->
+    ?assertEqual(
+        {error, incomplete},
+        nhttp_qpack_field_line:decode_prefix(<<>>, 128, 0)
     ).
 
 decode_truncated_indexed(_Config) ->
@@ -461,16 +460,9 @@ decode_truncated_indexed(_Config) ->
         nhttp_qpack_field_line:decode_representation(Truncated)
     ).
 
-decode_prefix_empty(_Config) ->
-    ?assertEqual(
-        {error, incomplete},
-        nhttp_qpack_field_line:decode_prefix(<<>>, 128, 0)
-    ).
-
 %%%-----------------------------------------------------------------------------
-%%% TRAILING DATA TESTS
+%% TRAILING DATA TESTS
 %%%-----------------------------------------------------------------------------
-
 representation_trailing_data(_Config) ->
     Trailing = <<16#DE, 16#AD, 16#BE, 16#EF>>,
     Rep = {indexed, static, 17},

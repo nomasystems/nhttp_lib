@@ -9,9 +9,8 @@
 -compile([export_all, nowarn_export_all]).
 
 %%%-----------------------------------------------------------------------------
-%%% CT CALLBACKS
+%% CT CALLBACKS
 %%%-----------------------------------------------------------------------------
-
 all() ->
     [
         basic_get,
@@ -27,9 +26,8 @@ all() ->
     ].
 
 %%%-----------------------------------------------------------------------------
-%%% TESTS
+%% TESTS
 %%%-----------------------------------------------------------------------------
-
 basic_get(_Config) ->
     Req = #{
         method => get,
@@ -48,6 +46,58 @@ basic_get(_Config) ->
         ],
         Out
     ).
+
+binary_method_passthrough(_Config) ->
+    Req = #{
+        method => <<"PROPFIND">>,
+        path => <<"/dav">>,
+        scheme => https,
+        authority => <<"example.com">>,
+        headers => []
+    },
+    Out = nhttp_lib:request_to_pseudo_headers(Req),
+    ?assertEqual(<<"PROPFIND">>, proplists:get_value(<<":method">>, Out)).
+
+empty_headers_passthrough(_Config) ->
+    Req = #{
+        method => get,
+        path => <<"/">>,
+        scheme => https,
+        authority => <<"example.com">>,
+        headers => []
+    },
+    Out = nhttp_lib:request_to_pseudo_headers(Req),
+    ?assertEqual(4, length(Out)).
+
+extended_connect_protocol_preserved(_Config) ->
+    Req = #{
+        method => connect,
+        path => <<"/chat">>,
+        scheme => https,
+        authority => <<"example.com">>,
+        headers => [{<<":protocol">>, <<"websocket">>}]
+    },
+    Out = nhttp_lib:request_to_pseudo_headers(Req),
+    ?assertEqual(<<"websocket">>, proplists:get_value(<<":protocol">>, Out)),
+    [_, _, _, _ | Tail] = Out,
+    ?assertEqual([{<<":protocol">>, <<"websocket">>}], Tail).
+
+host_filter_only_removes_host(_Config) ->
+    Req = #{
+        method => get,
+        path => <<"/">>,
+        scheme => https,
+        authority => <<"example.com">>,
+        headers => [
+            {<<"x-host-name">>, <<"keep">>},
+            {<<"host">>, <<"drop">>},
+            {<<"hostess">>, <<"keep">>}
+        ]
+    },
+    Out = nhttp_lib:request_to_pseudo_headers(Req),
+    ?assertEqual(undefined, proplists:get_value(<<"host">>, Out)),
+    ?assertEqual(<<"keep">>, proplists:get_value(<<"x-host-name">>, Out)),
+    ?assertEqual(<<"keep">>, proplists:get_value(<<"hostess">>, Out)).
 
 host_header_filtered(_Config) ->
     Req = #{
@@ -83,52 +133,6 @@ method_atom_uppercased_on_wire(_Config) ->
     Out = nhttp_lib:request_to_pseudo_headers(Req),
     ?assertEqual(<<"POST">>, proplists:get_value(<<":method">>, Out)).
 
-binary_method_passthrough(_Config) ->
-    Req = #{
-        method => <<"PROPFIND">>,
-        path => <<"/dav">>,
-        scheme => https,
-        authority => <<"example.com">>,
-        headers => []
-    },
-    Out = nhttp_lib:request_to_pseudo_headers(Req),
-    ?assertEqual(<<"PROPFIND">>, proplists:get_value(<<":method">>, Out)).
-
-scheme_atom_to_wire(_Config) ->
-    Req = #{
-        method => get,
-        path => <<"/">>,
-        scheme => http,
-        authority => <<"example.com">>,
-        headers => []
-    },
-    Out = nhttp_lib:request_to_pseudo_headers(Req),
-    ?assertEqual(<<"http">>, proplists:get_value(<<":scheme">>, Out)).
-
-wss_scheme(_Config) ->
-    Req = #{
-        method => connect,
-        path => <<"/chat">>,
-        scheme => wss,
-        authority => <<"example.com">>,
-        headers => []
-    },
-    Out = nhttp_lib:request_to_pseudo_headers(Req),
-    ?assertEqual(<<"wss">>, proplists:get_value(<<":scheme">>, Out)).
-
-extended_connect_protocol_preserved(_Config) ->
-    Req = #{
-        method => connect,
-        path => <<"/chat">>,
-        scheme => https,
-        authority => <<"example.com">>,
-        headers => [{<<":protocol">>, <<"websocket">>}]
-    },
-    Out = nhttp_lib:request_to_pseudo_headers(Req),
-    ?assertEqual(<<"websocket">>, proplists:get_value(<<":protocol">>, Out)),
-    [_, _, _, _ | Tail] = Out,
-    ?assertEqual([{<<":protocol">>, <<"websocket">>}], Tail).
-
 regular_headers_order_preserved(_Config) ->
     Req = #{
         method => get,
@@ -152,30 +156,24 @@ regular_headers_order_preserved(_Config) ->
         Tail
     ).
 
-empty_headers_passthrough(_Config) ->
+scheme_atom_to_wire(_Config) ->
     Req = #{
         method => get,
         path => <<"/">>,
-        scheme => https,
+        scheme => http,
         authority => <<"example.com">>,
         headers => []
     },
     Out = nhttp_lib:request_to_pseudo_headers(Req),
-    ?assertEqual(4, length(Out)).
+    ?assertEqual(<<"http">>, proplists:get_value(<<":scheme">>, Out)).
 
-host_filter_only_removes_host(_Config) ->
+wss_scheme(_Config) ->
     Req = #{
-        method => get,
-        path => <<"/">>,
-        scheme => https,
+        method => connect,
+        path => <<"/chat">>,
+        scheme => wss,
         authority => <<"example.com">>,
-        headers => [
-            {<<"x-host-name">>, <<"keep">>},
-            {<<"host">>, <<"drop">>},
-            {<<"hostess">>, <<"keep">>}
-        ]
+        headers => []
     },
     Out = nhttp_lib:request_to_pseudo_headers(Req),
-    ?assertEqual(undefined, proplists:get_value(<<"host">>, Out)),
-    ?assertEqual(<<"keep">>, proplists:get_value(<<"x-host-name">>, Out)),
-    ?assertEqual(<<"keep">>, proplists:get_value(<<"hostess">>, Out)).
+    ?assertEqual(<<"wss">>, proplists:get_value(<<":scheme">>, Out)).
