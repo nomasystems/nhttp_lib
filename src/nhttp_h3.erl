@@ -43,6 +43,7 @@ body + END_STREAM" when the body is already a single `iodata()`.
 %% API EXPORTS
 %%%-----------------------------------------------------------------------------
 -export([
+    buffered/2,
     init_local_streams/2,
     new/2,
     recv/4,
@@ -51,6 +52,7 @@ body + END_STREAM" when the body is already a single `iodata()`.
     send_headers/4,
     send_response/4,
     set_peer/2,
+    stream_ignored/2,
     stream_opened/3,
     stream_reset/3
 ]).
@@ -122,6 +124,19 @@ body + END_STREAM" when the body is already a single `iodata()`.
     | half_closed_remote
     | closed.
 
+-type stream_kind() :: control | request.
+
+-type bounded_type() ::
+    headers | push_promise | settings | goaway | max_push_id | cancel_push.
+
+-type recv_frame() ::
+    idle
+    | {header, binary()}
+    | {frame, bounded_type(), Remaining :: pos_integer(), Acc :: [binary()],
+        Held :: non_neg_integer()}
+    | {data, Remaining :: pos_integer()}
+    | {skip, Remaining :: pos_integer()}.
+
 %%%-----------------------------------------------------------------------------
 %% CONSTANTS
 %%%-----------------------------------------------------------------------------
@@ -132,6 +147,14 @@ body + END_STREAM" when the body is already a single `iodata()`.
 
 %% Octets of a peer supplied field name that a diagnostic repeats.
 -define(H3_DIAGNOSTIC_NAME_MAX, 64).
+
+%% Frame bound when the local `max_field_section_size` is `infinity`.
+-define(H3_FIELD_SECTION_BOUND, 65536).
+-define(H3_SETTINGS_FRAME_MAX, 65536).
+
+%% Two variable-length integers of 8 octets (RFC 9000 Section 16).
+-define(H3_FRAME_HEADER_MAX, 16).
+-define(H3_VARINT_MAX_OCTETS, 8).
 
 %%%-----------------------------------------------------------------------------
 %% RECORDS
@@ -175,7 +198,7 @@ body + END_STREAM" when the body is already a single `iodata()`.
 
     uni_stream_bufs = #{} :: #{nhttp_lib:stream_id() => binary()},
     ignored_uni_streams = #{} :: #{nhttp_lib:stream_id() => true},
-    stream_bufs = #{} :: #{nhttp_lib:stream_id() => binary()},
+    recv_frames = #{} :: #{nhttp_lib:stream_id() => recv_frame()},
     peer = undefined :: undefined | nhttp_lib:peer()
 }).
 
@@ -184,6 +207,19 @@ body + END_STREAM" when the body is already a single `iodata()`.
 %%%-----------------------------------------------------------------------------
 %% API FUNCTIONS
 %%%-----------------------------------------------------------------------------
+-doc """
+The octets of `StreamId` that the codec holds.
+
+The count is a partial frame header, a partial stream type, or the part of a
+HEADERS, PUSH_PROMISE or control frame that arrived. DATA payload and the
+payload of an unknown frame type are never held. A caller that gives QUIC
+stream credit back for consumed octets gives back all octets except these.
+""".
+-spec buffered(conn(), nhttp_lib:stream_id()) -> non_neg_integer().
+buffered(#h3_conn{recv_frames = Frames, uni_stream_bufs = UniBufs}, StreamId) ->
+    held_octets(maps:get(StreamId, Frames, idle)) +
+        byte_size(maps:get(StreamId, UniBufs, <<>>)).
+
 -doc """
 Register QUIC stream IDs for local unidirectional streams.
 Returns initial data to send on each (stream type prefix + settings on control).
@@ -238,7 +274,29 @@ new(Role, Settings) ->
         qpack_dec = Dec
     }.
 
--doc "Process incoming data on any QUIC stream.".
+-doc """
+Process incoming data on any QUIC stream.
+
+`Data` is the next piece of the stream, and `Fin` marks the end of the stream.
+The payload of a DATA frame is given as it arrives. One call gives one
+`{data, StreamId, Piece, Fin}` event for each DATA frame that its octets
+touch, so one DATA frame can give several events. `Piece` is a sub-binary of
+`Data`. A caller that keeps `Piece` keeps all of `Data`.
+
+The payload of an unknown or reserved frame type is skipped as it arrives
+(RFC 9114 Section 9). HEADERS, PUSH_PROMISE and the control frames are
+decoded when the whole frame is present. Their size has a bound:
+
+- A HEADERS or PUSH_PROMISE frame above the local `max_field_section_size`
+  is a stream error of type `h3_message_error` (RFC 9114 Section 10.5.1).
+  The bound is 65536 octets when `max_field_section_size` is `infinity`.
+- A SETTINGS frame above 65536 octets is a connection error of type
+  `h3_excessive_load` (RFC 9114 Section 10.5).
+
+The frame type is checked against the stream type when the frame header
+arrives, before any payload octet. A stream that ends inside a frame is a
+connection error of type `h3_frame_error` (RFC 9114 Section 7.1).
+""".
 -spec recv(conn(), nhttp_lib:stream_id(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]}
     | {error, h3_error()}.
@@ -249,9 +307,9 @@ recv(#h3_conn{} = Conn, StreamId, Data, Fin) ->
         {uni, control} ->
             recv_control_stream(Conn, StreamId, Data, Fin);
         {uni, qpack_encoder} ->
-            recv_encoder_stream(Conn, StreamId, Data, Fin);
+            recv_encoder_stream(Conn, Data, Fin);
         {uni, qpack_decoder} ->
-            recv_decoder_stream(Conn, StreamId, Data, Fin);
+            recv_decoder_stream(Conn, Data, Fin);
         ignored_uni ->
             {ok, [], Conn, []};
         unknown_uni ->
@@ -386,6 +444,17 @@ set_peer(#h3_conn{} = Conn, {{_, _, _, _, _, _, _, _}, Port} = Peer) when
 ->
     Conn#h3_conn{peer = Peer}.
 
+-doc """
+Check whether the codec ignores the unidirectional stream `StreamId`.
+
+The codec ignores a stream of an unknown or reserved type, and a push stream
+on a client. RFC 9114 Section 9 lets the caller abort the read of such a
+stream, for example with STOP_SENDING (RFC 9114 Section 6.2.3).
+""".
+-spec stream_ignored(conn(), nhttp_lib:stream_id()) -> boolean().
+stream_ignored(#h3_conn{ignored_uni_streams = Ignored}, StreamId) ->
+    maps:is_key(StreamId, Ignored).
+
 -doc "Notify that the peer opened a new stream.".
 -spec stream_opened(conn(), nhttp_lib:stream_id(), bidi | uni) ->
     {ok, conn()} | {error, h3_error()}.
@@ -448,18 +517,210 @@ classify_stream(#h3_conn{uni_stream_bufs = Bufs, ignored_uni_streams = Ignored},
 %%%-----------------------------------------------------------------------------
 %% INTERNAL: RECEIVING ON DIFFERENT STREAM TYPES
 %%%-----------------------------------------------------------------------------
--spec process_control_frame(conn(), nhttp_h3_frame:t()) ->
-    {ok, conn(), [event()], [action()]} | {error, h3_error()}.
-process_control_frame(#h3_conn{settings_received = false}, Frame) when
-    element(1, Frame) =/= settings
+-spec check_control_frame_start(conn(), nhttp_h3_frame:frame_type(), non_neg_integer()) ->
+    ok | {error, h3_error()}.
+check_control_frame_start(#h3_conn{settings_received = false}, Type, _Length) when
+    Type =/= settings
 ->
     {error,
         {connection_error, h3_missing_settings,
             <<"First frame on control stream must be SETTINGS (RFC 9114 Section 6.2.1)">>}};
-process_control_frame(#h3_conn{settings_received = true}, {settings, _}) ->
+check_control_frame_start(#h3_conn{settings_received = true}, settings, _Length) ->
     {error,
         {connection_error, h3_frame_unexpected,
             <<"Second SETTINGS on control stream (RFC 9114 Section 7.2.4)">>}};
+check_control_frame_start(_Conn, settings, Length) when Length > ?H3_SETTINGS_FRAME_MAX ->
+    {error,
+        {connection_error, h3_excessive_load,
+            <<"SETTINGS frame above the size bound (RFC 9114 Section 10.5)">>}};
+check_control_frame_start(_Conn, data, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"DATA on control stream (RFC 9114 Section 7.2.1)">>}};
+check_control_frame_start(_Conn, headers, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"HEADERS on control stream (RFC 9114 Section 7.2.2)">>}};
+check_control_frame_start(_Conn, push_promise, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"PUSH_PROMISE on control stream (RFC 9114 Section 7.2.5)">>}};
+check_control_frame_start(_Conn, Type, Length) when
+    (Type =:= goaway orelse Type =:= max_push_id orelse Type =:= cancel_push) andalso
+        Length > ?H3_VARINT_MAX_OCTETS
+->
+    {error,
+        {connection_error, h3_frame_error,
+            <<"Frame payload longer than one variable-length integer (RFC 9114 Section 7.1)">>}};
+check_control_frame_start(_Conn, _Type, _Length) ->
+    ok.
+
+-spec check_frame_start(
+    conn(), stream_kind(), nhttp_lib:stream_id(), nhttp_h3_frame:frame_type(), non_neg_integer()
+) -> ok | {error, h3_error()}.
+check_frame_start(Conn, control, _StreamId, Type, Length) ->
+    check_control_frame_start(Conn, Type, Length);
+check_frame_start(Conn, request, StreamId, Type, Length) ->
+    check_request_frame_start(Conn, StreamId, Type, Length).
+
+-spec check_request_frame_start(
+    conn(), nhttp_lib:stream_id(), nhttp_h3_frame:frame_type(), non_neg_integer()
+) -> ok | {error, h3_error()}.
+check_request_frame_start(_Conn, _StreamId, cancel_push, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"CANCEL_PUSH on request stream (RFC 9114 Section 7.2.3)">>}};
+check_request_frame_start(_Conn, _StreamId, settings, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"SETTINGS on request stream (RFC 9114 Section 7.2.4)">>}};
+check_request_frame_start(_Conn, _StreamId, goaway, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"GOAWAY on request stream (RFC 9114 Section 7.2.6)">>}};
+check_request_frame_start(_Conn, _StreamId, max_push_id, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"MAX_PUSH_ID on request stream (RFC 9114 Section 7.2.7)">>}};
+check_request_frame_start(#h3_conn{role = server}, _StreamId, push_promise, _Length) ->
+    {error,
+        {connection_error, h3_frame_unexpected,
+            <<"Server received PUSH_PROMISE (RFC 9114 Section 7.2.5)">>}};
+check_request_frame_start(Conn, StreamId, data, _Length) ->
+    case get_or_create_stream(Conn, StreamId) of
+        #h3_stream{headers_received = true} ->
+            ok;
+        #h3_stream{headers_received = false} ->
+            {error,
+                {connection_error, h3_frame_unexpected,
+                    <<"DATA before HEADERS (RFC 9114 Section 4.1)">>}}
+    end;
+check_request_frame_start(Conn, StreamId, Type, Length) when
+    Type =:= headers; Type =:= push_promise
+->
+    case Length > field_section_bound(Conn) of
+        true ->
+            {error,
+                {stream_error, StreamId, h3_message_error,
+                    <<"Field section frame above the size bound (RFC 9114 Section 10.5.1)">>}};
+        false ->
+            ok
+    end;
+check_request_frame_start(_Conn, _StreamId, {unknown, _}, _Length) ->
+    ok.
+
+-spec complete_frame(
+    conn(), stream_kind(), nhttp_lib:stream_id(), bounded_type(), binary(), boolean()
+) -> {ok, conn(), [event()], [action()]} | {error, h3_error()}.
+complete_frame(Conn, Kind, StreamId, Type, Payload, IsFinal) ->
+    case nhttp_h3_frame:decode_payload(Type, Payload) of
+        {ok, Frame} when Kind =:= control ->
+            process_control_frame(Conn, Frame);
+        {ok, Frame} ->
+            process_request_frame(Conn, StreamId, Frame, IsFinal);
+        {error, Reason} ->
+            {error, payload_error(Kind, Reason)}
+    end.
+
+-spec data_piece(conn(), nhttp_lib:stream_id(), binary(), boolean()) ->
+    {ok, conn(), event()} | {error, h3_error()}.
+data_piece(Conn, StreamId, Piece, IsFinal) ->
+    Stream = get_or_create_stream(Conn, StreamId),
+    NewRecvLen = Stream#h3_stream.recv_body_length + byte_size(Piece),
+    FinAtom = bool_to_fin(IsFinal),
+    case nhttp_msg:validate_content_length(Stream#h3_stream.content_length, NewRecvLen, FinAtom) of
+        ok ->
+            NewStream = Stream#h3_stream{
+                state = transition_on_recv(Stream#h3_stream.state, FinAtom),
+                recv_body_length = NewRecvLen
+            },
+            {ok, update_stream(Conn, StreamId, NewStream), {data, StreamId, Piece, FinAtom}};
+        {error, content_length_mismatch} ->
+            {error,
+                {stream_error, StreamId, h3_message_error,
+                    <<"Content-Length mismatch (RFC 9114 Section 4.1.2)">>}}
+    end.
+
+-spec field_section_bound(conn()) -> non_neg_integer().
+field_section_bound(#h3_conn{local_settings = Settings}) ->
+    case maps:get(max_field_section_size, Settings, infinity) of
+        infinity -> ?H3_FIELD_SECTION_BOUND;
+        Size -> Size
+    end.
+
+-spec finish_frame(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    bounded_type(),
+    binary(),
+    binary(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+finish_frame(Conn, Kind, StreamId, Type, Payload, Rest, Fin, Events, Actions) ->
+    IsFinal = Fin =:= fin andalso Rest =:= <<>>,
+    case complete_frame(Conn, Kind, StreamId, Type, Payload, IsFinal) of
+        {ok, NewConn, NewEvents, NewActions} ->
+            read_frames(
+                NewConn,
+                Kind,
+                StreamId,
+                idle,
+                Rest,
+                Fin,
+                lists:reverse(NewEvents, Events),
+                lists:reverse(NewActions, Actions)
+            );
+        {error, _} = E ->
+            E
+    end.
+
+-spec forbidden_frame_error(stream_kind()) -> h3_error().
+forbidden_frame_error(control) ->
+    {connection_error, h3_frame_unexpected,
+        <<"Forbidden H2 frame on control stream (RFC 9114 Section 7.2.8)">>};
+forbidden_frame_error(request) ->
+    {connection_error, h3_frame_unexpected,
+        <<"Forbidden H2 frame on request stream (RFC 9114 Section 7.2.8)">>}.
+
+-spec frame_done(conn(), nhttp_lib:stream_id(), recv_frame(), [event()], [action()]) ->
+    {ok, [event()], conn(), [action()]}.
+frame_done(#h3_conn{recv_frames = Frames} = Conn, StreamId, idle, Events, Actions) ->
+    NewConn = Conn#h3_conn{recv_frames = maps:remove(StreamId, Frames)},
+    {ok, lists:reverse(Events), NewConn, lists:reverse(Actions)};
+frame_done(#h3_conn{recv_frames = Frames} = Conn, StreamId, State, Events, Actions) ->
+    NewConn = Conn#h3_conn{recv_frames = Frames#{StreamId => State}},
+    {ok, lists:reverse(Events), NewConn, lists:reverse(Actions)}.
+
+-spec header_rest(binary(), non_neg_integer(), binary()) -> binary().
+header_rest(Data, Taken, HeadRest) when Taken =:= byte_size(Data) ->
+    HeadRest;
+header_rest(Data, Taken, HeadRest) ->
+    Used = Taken - byte_size(HeadRest),
+    binary:part(Data, Used, byte_size(Data) - Used).
+
+-spec held_octets(recv_frame()) -> non_neg_integer().
+held_octets({header, Partial}) -> byte_size(Partial);
+held_octets({frame, _Type, _Remaining, _Acc, Held}) -> Held;
+held_octets({data, _Remaining}) -> 0;
+held_octets({skip, _Remaining}) -> 0;
+held_octets(idle) -> 0.
+
+-spec payload_error(stream_kind(), h3_frame_error | h3_settings_error) -> h3_error().
+payload_error(_Kind, h3_settings_error) ->
+    {connection_error, h3_settings_error,
+        <<"Forbidden H2 setting in SETTINGS (RFC 9114 Section 7.2.4.1)">>};
+payload_error(control, h3_frame_error) ->
+    {connection_error, h3_frame_error,
+        <<"Malformed frame on control stream (RFC 9114 Section 7)">>};
+payload_error(request, h3_frame_error) ->
+    {connection_error, h3_frame_error,
+        <<"Malformed frame on request stream (RFC 9114 Section 7)">>}.
+
+-spec process_control_frame(conn(), nhttp_h3_frame:t()) ->
+    {ok, conn(), [event()], [action()]} | {error, h3_error()}.
 process_control_frame(Conn, {settings, PeerSettings}) ->
     NewConn = apply_peer_settings(Conn, PeerSettings),
     {ok, NewConn, [{settings, PeerSettings}], []};
@@ -468,21 +729,7 @@ process_control_frame(Conn, {goaway, Id}) ->
 process_control_frame(Conn, {max_push_id, PushId}) ->
     process_max_push_id(Conn, PushId);
 process_control_frame(Conn, {cancel_push, PushId}) ->
-    {ok, Conn, [{cancel_push, PushId}], []};
-process_control_frame(_Conn, {data, _}) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"DATA on control stream (RFC 9114 Section 7.2.1)">>}};
-process_control_frame(_Conn, {headers, _}) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"HEADERS on control stream (RFC 9114 Section 7.2.2)">>}};
-process_control_frame(_Conn, {push_promise, _, _}) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"PUSH_PROMISE on control stream (RFC 9114 Section 7.2.5)">>}};
-process_control_frame(Conn, {unknown, _Type, _Payload}) ->
-    {ok, Conn, [], []}.
+    {ok, Conn, [{cancel_push, PushId}], []}.
 
 -spec process_request_frame(conn(), nhttp_lib:stream_id(), nhttp_h3_frame:t(), boolean()) ->
     {ok, conn(), [event()], [action()]} | {error, h3_error()}.
@@ -501,89 +748,95 @@ process_request_frame(Conn, StreamId, {headers, FieldSection}, IsFinal) ->
                     decode_trailers(Conn, StreamId, Stream, FieldSection, IsFinal)
             end
     end;
-process_request_frame(Conn, StreamId, {data, Payload}, IsFinal) ->
-    Stream = get_or_create_stream(Conn, StreamId),
-    case Stream#h3_stream.headers_received of
-        false ->
-            {error,
-                {connection_error, h3_frame_unexpected,
-                    <<"DATA before HEADERS (RFC 9114 Section 4.1)">>}};
-        true ->
-            DataLen = byte_size(Payload),
-            NewRecvLen = Stream#h3_stream.recv_body_length + DataLen,
-            FinAtom = bool_to_fin(IsFinal),
-            case
-                nhttp_msg:validate_content_length(
-                    Stream#h3_stream.content_length, NewRecvLen, FinAtom
-                )
-            of
-                ok ->
-                    NewState = transition_on_recv(Stream#h3_stream.state, FinAtom),
-                    NewStream = Stream#h3_stream{
-                        state = NewState,
-                        recv_body_length = NewRecvLen
-                    },
-                    NewConn = update_stream(Conn, StreamId, NewStream),
-                    {ok, NewConn, [{data, StreamId, Payload, FinAtom}], []};
-                {error, content_length_mismatch} ->
-                    {error,
-                        {stream_error, StreamId, h3_message_error,
-                            <<"Content-Length mismatch (RFC 9114 Section 4.1.2)">>}}
-            end
-    end;
-process_request_frame(_Conn, _StreamId, {cancel_push, _}, _IsFinal) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"CANCEL_PUSH on request stream (RFC 9114 Section 7.2.3)">>}};
-process_request_frame(_Conn, _StreamId, {settings, _}, _IsFinal) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"SETTINGS on request stream (RFC 9114 Section 7.2.4)">>}};
-process_request_frame(_Conn, _StreamId, {goaway, _}, _IsFinal) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"GOAWAY on request stream (RFC 9114 Section 7.2.6)">>}};
-process_request_frame(_Conn, _StreamId, {max_push_id, _}, _IsFinal) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"MAX_PUSH_ID on request stream (RFC 9114 Section 7.2.7)">>}};
 process_request_frame(Conn, StreamId, {push_promise, PushId, FieldSection}, _IsFinal) ->
-    process_push_promise(Conn, StreamId, PushId, FieldSection);
-process_request_frame(Conn, _StreamId, {unknown, _Type, _Payload}, _IsFinal) ->
-    {ok, Conn, [], []}.
+    process_push_promise(Conn, StreamId, PushId, FieldSection).
 
--spec recv_control_frames(conn(), nhttp_lib:stream_id(), binary(), [event()], [action()]) ->
-    {ok, [event()], conn(), [action()]} | {error, h3_error()}.
-recv_control_frames(Conn, StreamId, Data, Events, Actions) ->
-    case nhttp_h3_frame:decode(Data) of
-        {ok, Frame, Rest} ->
-            case process_control_frame(Conn, Frame) of
-                {ok, NewConn, NewEvents, NewActions} ->
-                    recv_control_frames(
-                        NewConn,
-                        StreamId,
-                        Rest,
-                        lists:reverse(NewEvents, Events),
-                        lists:reverse(NewActions, Actions)
-                    );
-                {error, _} = E ->
-                    E
-            end;
+-doc """
+Read the frames of a control or request stream from the state that the
+previous call left for it. `Events` and `Actions` are in reverse order.
+""".
+-spec read_frames(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    recv_frame(),
+    binary(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+read_frames(Conn, _Kind, StreamId, idle, <<>>, _Fin, Events, Actions) ->
+    frame_done(Conn, StreamId, idle, Events, Actions);
+read_frames(Conn, Kind, StreamId, idle, Data, Fin, Events, Actions) ->
+    read_header(Conn, Kind, StreamId, Data, Data, byte_size(Data), Fin, Events, Actions);
+read_frames(Conn, Kind, StreamId, {header, Partial}, Data, Fin, Events, Actions) ->
+    Taken = min(?H3_FRAME_HEADER_MAX - byte_size(Partial), byte_size(Data)),
+    Head = <<Partial/binary, (binary:part(Data, 0, Taken))/binary>>,
+    read_header(Conn, Kind, StreamId, Head, Data, Taken, Fin, Events, Actions);
+read_frames(_Conn, _Kind, _StreamId, _State, <<>>, fin, _Events, _Actions) ->
+    {error, truncated_frame_error()};
+read_frames(Conn, _Kind, StreamId, State, <<>>, nofin, Events, Actions) ->
+    frame_done(Conn, StreamId, State, Events, Actions);
+read_frames(_Conn, _Kind, _StreamId, {_, Remaining}, Data, fin, _Events, _Actions) when
+    byte_size(Data) < Remaining
+->
+    {error, truncated_frame_error()};
+read_frames(_Conn, _Kind, _StreamId, {frame, _, Remaining, _, _}, Data, fin, _Events, _Actions) when
+    byte_size(Data) < Remaining
+->
+    {error, truncated_frame_error()};
+read_frames(Conn, Kind, StreamId, {data, Remaining}, Data, Fin, Events, Actions) ->
+    {Piece, Rest, Left} = take(Remaining, Data),
+    IsFinal = Fin =:= fin andalso Rest =:= <<>>,
+    case data_piece(Conn, StreamId, Piece, IsFinal) of
+        {ok, NewConn, Event} ->
+            Next = remaining_state(data, Left),
+            read_frames(NewConn, Kind, StreamId, Next, Rest, Fin, [Event | Events], Actions);
+        {error, _} = E ->
+            E
+    end;
+read_frames(Conn, Kind, StreamId, {skip, Remaining}, Data, Fin, Events, Actions) ->
+    {_Piece, Rest, Left} = take(Remaining, Data),
+    read_frames(Conn, Kind, StreamId, remaining_state(skip, Left), Rest, Fin, Events, Actions);
+read_frames(
+    Conn, _Kind, StreamId, {frame, Type, Remaining, Acc, Held}, Data, _Fin, Events, Actions
+) when
+    byte_size(Data) < Remaining
+->
+    Size = byte_size(Data),
+    Next = {frame, Type, Remaining - Size, [binary:copy(Data) | Acc], Held + Size},
+    frame_done(Conn, StreamId, Next, Events, Actions);
+read_frames(Conn, Kind, StreamId, {frame, Type, Remaining, Acc, _Held}, Data, Fin, Events, Actions) ->
+    <<Piece:Remaining/binary, Rest/binary>> = Data,
+    Payload =
+        case Acc of
+            [] -> Piece;
+            _ -> iolist_to_binary(lists:reverse(Acc, [Piece]))
+        end,
+    finish_frame(Conn, Kind, StreamId, Type, Payload, Rest, Fin, Events, Actions).
+
+-spec read_header(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    binary(),
+    binary(),
+    non_neg_integer(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+read_header(Conn, Kind, StreamId, Head, Data, Taken, Fin, Events, Actions) ->
+    case nhttp_h3_frame:decode_header(Head) of
+        {ok, {Type, Length}, HeadRest} ->
+            Rest = header_rest(Data, Taken, HeadRest),
+            start_frame(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions);
+        {more, _} when Fin =:= fin ->
+            {error, truncated_frame_error()};
         {more, _} ->
-            NewConn = set_stream_buf(Conn, StreamId, Data),
-            {ok, lists:reverse(Events), NewConn, lists:reverse(Actions)};
+            frame_done(Conn, StreamId, {header, binary:copy(Head)}, Events, Actions);
         {error, h3_frame_unexpected} ->
-            {error,
-                {connection_error, h3_frame_unexpected,
-                    <<"Forbidden H2 frame on control stream (RFC 9114 Section 7.2.8)">>}};
-        {error, h3_settings_error} ->
-            {error,
-                {connection_error, h3_settings_error,
-                    <<"Forbidden H2 setting in SETTINGS (RFC 9114 Section 7.2.4.1)">>}};
-        {error, h3_frame_error} ->
-            {error,
-                {connection_error, h3_frame_error,
-                    <<"Malformed frame on control stream (RFC 9114 Section 7)">>}}
+            {error, forbidden_frame_error(Kind)}
     end.
 
 -spec recv_control_stream(conn(), nhttp_lib:stream_id(), binary(), fin()) ->
@@ -595,13 +848,12 @@ recv_control_stream(Conn, StreamId, Data, Fin) ->
                 {connection_error, h3_closed_critical_stream,
                     <<"Control stream closed (RFC 9114 Section 6.2.1)">>}};
         nofin ->
-            Combined = prepend_stream_buf(Conn, StreamId, Data),
-            recv_control_frames(Conn, StreamId, Combined, [], [])
+            recv_frames(Conn, control, StreamId, Data, nofin)
     end.
 
--spec recv_decoder_stream(conn(), nhttp_lib:stream_id(), binary(), fin()) ->
+-spec recv_decoder_stream(conn(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]} | {error, h3_error()}.
-recv_decoder_stream(Conn, StreamId, Data, Fin) ->
+recv_decoder_stream(Conn, Data, Fin) ->
     case Fin of
         fin ->
             {error,
@@ -612,9 +864,7 @@ recv_decoder_stream(Conn, StreamId, Data, Fin) ->
         nofin ->
             case nhttp_qpack:feed_decoder_stream(Conn#h3_conn.qpack_enc, Data) of
                 {ok, NewEnc} ->
-                    NewConn = Conn#h3_conn{qpack_enc = NewEnc},
-                    NewConn1 = set_stream_buf(NewConn, StreamId, <<>>),
-                    {ok, [], NewConn1, []};
+                    {ok, [], Conn#h3_conn{qpack_enc = NewEnc}, []};
                 {error, Reason} ->
                     {error,
                         {connection_error, qpack_decoder_stream_error,
@@ -624,9 +874,9 @@ recv_decoder_stream(Conn, StreamId, Data, Fin) ->
             end
     end.
 
--spec recv_encoder_stream(conn(), nhttp_lib:stream_id(), binary(), fin()) ->
+-spec recv_encoder_stream(conn(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]} | {error, h3_error()}.
-recv_encoder_stream(Conn, StreamId, Data, Fin) ->
+recv_encoder_stream(Conn, Data, Fin) ->
     case Fin of
         fin ->
             {error,
@@ -641,8 +891,7 @@ recv_encoder_stream(Conn, StreamId, Data, Fin) ->
                     DecStreamId = Conn#h3_conn.local_decoder_stream,
                     DecActions = decoder_stream_actions(DecStreamId, Unblocked),
                     NewConn = Conn#h3_conn{qpack_dec = NewDec},
-                    NewConn1 = set_stream_buf(NewConn, StreamId, <<>>),
-                    {ok, Events, NewConn1, Actions ++ DecActions};
+                    {ok, Events, NewConn, Actions ++ DecActions};
                 {error, Reason} ->
                     {error,
                         {connection_error, qpack_encoder_stream_error,
@@ -651,6 +900,12 @@ recv_encoder_stream(Conn, StreamId, Data, Fin) ->
                             )}}
             end
     end.
+
+-spec recv_frames(conn(), stream_kind(), nhttp_lib:stream_id(), binary(), fin()) ->
+    {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+recv_frames(#h3_conn{recv_frames = Frames} = Conn, Kind, StreamId, Data, Fin) ->
+    State = maps:get(StreamId, Frames, idle),
+    read_frames(Conn, Kind, StreamId, State, Data, Fin, [], []).
 
 -spec recv_new_uni_stream(conn(), nhttp_lib:stream_id(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]} | {error, h3_error()}.
@@ -669,47 +924,76 @@ recv_new_uni_stream(Conn, StreamId, Data, Fin) ->
                     {ok, [], Conn, []};
                 nofin ->
                     NewConn = Conn#h3_conn{
-                        uni_stream_bufs = Bufs#{StreamId => Combined}
+                        uni_stream_bufs = Bufs#{StreamId => binary:copy(Combined)}
                     },
                     {ok, [], NewConn, []}
             end
     end.
 
--spec recv_request_frames(conn(), nhttp_lib:stream_id(), binary(), fin(), [event()], [action()]) ->
-    {ok, [event()], conn(), [action()]} | {error, h3_error()}.
-recv_request_frames(Conn, StreamId, Data, Fin, Events, Actions) ->
-    case nhttp_h3_frame:decode(Data) of
-        {ok, Frame, Rest} ->
-            IsFinal = Fin =:= fin andalso Rest =:= <<>>,
-            case process_request_frame(Conn, StreamId, Frame, IsFinal) of
-                {ok, NewConn, NewEvents, NewActions} ->
-                    recv_request_frames(
-                        NewConn,
-                        StreamId,
-                        Rest,
-                        Fin,
-                        lists:reverse(NewEvents, Events),
-                        lists:reverse(NewActions, Actions)
-                    );
-                {error, _} = E ->
-                    E
-            end;
-        {more, _} ->
-            NewConn = set_stream_buf(Conn, StreamId, Data),
-            {ok, lists:reverse(Events), NewConn, lists:reverse(Actions)};
-        {error, h3_frame_unexpected} ->
-            {error,
-                {connection_error, h3_frame_unexpected,
-                    <<"Forbidden H2 frame on request stream (RFC 9114 Section 7.2.8)">>}};
-        {error, ErrorCode} ->
-            {error, {connection_error, ErrorCode, <<"Frame error on request stream">>}}
-    end.
-
 -spec recv_request_stream(conn(), nhttp_lib:stream_id(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]} | {error, h3_error()}.
 recv_request_stream(Conn, StreamId, Data, Fin) ->
-    Combined = prepend_stream_buf(Conn, StreamId, Data),
-    recv_request_frames(Conn, StreamId, Combined, Fin, [], []).
+    recv_frames(Conn, request, StreamId, Data, Fin).
+
+-spec remaining_state(data | skip, non_neg_integer()) -> recv_frame().
+remaining_state(_Mode, 0) -> idle;
+remaining_state(data, Left) -> {data, Left};
+remaining_state(skip, Left) -> {skip, Left}.
+
+-spec start_frame(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    nhttp_h3_frame:frame_type(),
+    non_neg_integer(),
+    binary(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+start_frame(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions) ->
+    maybe
+        ok ?= check_frame_start(Conn, Kind, StreamId, Type, Length),
+        start_payload(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions)
+    end.
+
+-spec start_payload(
+    conn(),
+    stream_kind(),
+    nhttp_lib:stream_id(),
+    nhttp_h3_frame:frame_type(),
+    non_neg_integer(),
+    binary(),
+    fin(),
+    [event()],
+    [action()]
+) -> {ok, [event()], conn(), [action()]} | {error, h3_error()}.
+start_payload(Conn, Kind, StreamId, data, 0, Rest, Fin, Events, Actions) ->
+    case data_piece(Conn, StreamId, <<>>, Fin =:= fin andalso Rest =:= <<>>) of
+        {ok, NewConn, Event} ->
+            read_frames(NewConn, Kind, StreamId, idle, Rest, Fin, [Event | Events], Actions);
+        {error, _} = E ->
+            E
+    end;
+start_payload(Conn, Kind, StreamId, data, Length, Rest, Fin, Events, Actions) ->
+    read_frames(Conn, Kind, StreamId, {data, Length}, Rest, Fin, Events, Actions);
+start_payload(Conn, Kind, StreamId, {unknown, _}, Length, Rest, Fin, Events, Actions) ->
+    read_frames(Conn, Kind, StreamId, remaining_state(skip, Length), Rest, Fin, Events, Actions);
+start_payload(Conn, Kind, StreamId, Type, 0, Rest, Fin, Events, Actions) ->
+    finish_frame(Conn, Kind, StreamId, Type, <<>>, Rest, Fin, Events, Actions);
+start_payload(Conn, Kind, StreamId, Type, Length, Rest, Fin, Events, Actions) ->
+    read_frames(Conn, Kind, StreamId, {frame, Type, Length, [], 0}, Rest, Fin, Events, Actions).
+
+-spec take(pos_integer(), binary()) -> {binary(), binary(), non_neg_integer()}.
+take(Remaining, Data) when byte_size(Data) >= Remaining ->
+    <<Piece:Remaining/binary, Rest/binary>> = Data,
+    {Piece, Rest, 0};
+take(Remaining, Data) ->
+    {Data, <<>>, Remaining - byte_size(Data)}.
+
+-spec truncated_frame_error() -> h3_error().
+truncated_frame_error() ->
+    {connection_error, h3_frame_error, <<"Stream ended inside a frame (RFC 9114 Section 7.1)">>}.
 
 -spec register_uni_stream(conn(), nhttp_lib:stream_id(), non_neg_integer(), binary(), fin()) ->
     {ok, [event()], conn(), [action()]} | {error, h3_error()}.
@@ -740,7 +1024,7 @@ register_uni_stream(
     Fin
 ) ->
     NewConn = Conn#h3_conn{peer_encoder_stream = StreamId},
-    recv_encoder_stream(NewConn, StreamId, Rest, Fin);
+    recv_encoder_stream(NewConn, Rest, Fin);
 register_uni_stream(
     #h3_conn{peer_encoder_stream = Existing},
     _StreamId,
@@ -759,7 +1043,7 @@ register_uni_stream(
     Fin
 ) ->
     NewConn = Conn#h3_conn{peer_decoder_stream = StreamId},
-    recv_decoder_stream(NewConn, StreamId, Rest, Fin);
+    recv_decoder_stream(NewConn, Rest, Fin);
 register_uni_stream(
     #h3_conn{peer_decoder_stream = Existing},
     _StreamId,
@@ -1129,10 +1413,6 @@ process_max_push_id(Conn, PushId) ->
 
 -spec process_push_promise(conn(), nhttp_lib:stream_id(), non_neg_integer(), binary()) ->
     {ok, conn(), [event()], [action()]} | {error, h3_error()}.
-process_push_promise(#h3_conn{role = server}, _StreamId, _PushId, _FieldSection) ->
-    {error,
-        {connection_error, h3_frame_unexpected,
-            <<"Server received PUSH_PROMISE (RFC 9114 Section 7.2.5)">>}};
 process_push_promise(
     #h3_conn{qpack_dec = Dec, local_decoder_stream = DecStreamId} = Conn,
     StreamId,
@@ -1215,10 +1495,10 @@ build_send_actions(EncStreamId, EncStreamData, StreamId, HeadersFrame, Fin) ->
     EncAction ++ HeaderAction.
 
 -spec close_stream(conn(), nhttp_lib:stream_id()) -> conn().
-close_stream(#h3_conn{streams = Streams, stream_bufs = Bufs} = Conn, StreamId) ->
+close_stream(#h3_conn{streams = Streams, recv_frames = Frames} = Conn, StreamId) ->
     Conn#h3_conn{
         streams = maps:remove(StreamId, Streams),
-        stream_bufs = maps:remove(StreamId, Bufs)
+        recv_frames = maps:remove(StreamId, Frames)
     }.
 
 -spec decoder_stream_actions(
@@ -1274,10 +1554,6 @@ is_uni_stream(StreamId) ->
 prepend(<<>>, Data) -> Data;
 prepend(Buffered, Data) -> <<Buffered/binary, Data/binary>>.
 
--spec prepend_stream_buf(conn(), nhttp_lib:stream_id(), binary()) -> binary().
-prepend_stream_buf(#h3_conn{stream_bufs = Bufs}, StreamId, Data) ->
-    prepend(maps:get(StreamId, Bufs, <<>>), Data).
-
 -spec process_unblocked([{nhttp_lib:stream_id(), iodata(), [nhttp_qpack:field_line()]}]) ->
     {[event()], [action()]}.
 process_unblocked([]) ->
@@ -1290,12 +1566,6 @@ process_unblocked(Unblocked) ->
 requires_authority(<<"http">>) -> true;
 requires_authority(<<"https">>) -> true;
 requires_authority(_) -> false.
-
--spec set_stream_buf(conn(), nhttp_lib:stream_id(), binary()) -> conn().
-set_stream_buf(#h3_conn{stream_bufs = Bufs} = Conn, StreamId, <<>>) ->
-    Conn#h3_conn{stream_bufs = maps:remove(StreamId, Bufs)};
-set_stream_buf(#h3_conn{stream_bufs = Bufs} = Conn, StreamId, Data) ->
-    Conn#h3_conn{stream_bufs = Bufs#{StreamId => Data}}.
 
 -spec transition_on_recv(stream_state(), fin()) -> stream_state().
 transition_on_recv(open, fin) -> half_closed_remote;
@@ -1316,12 +1586,12 @@ update_last_peer_stream(Conn, _StreamId) ->
     Conn.
 
 -spec update_stream(conn(), nhttp_lib:stream_id(), #h3_stream{}) -> conn().
-update_stream(#h3_conn{streams = Streams, stream_bufs = Bufs} = Conn, StreamId, #h3_stream{
+update_stream(#h3_conn{streams = Streams, recv_frames = Frames} = Conn, StreamId, #h3_stream{
     state = closed
 }) ->
     Conn#h3_conn{
         streams = maps:remove(StreamId, Streams),
-        stream_bufs = maps:remove(StreamId, Bufs)
+        recv_frames = maps:remove(StreamId, Frames)
     };
 update_stream(#h3_conn{streams = Streams} = Conn, StreamId, Stream) ->
     Conn#h3_conn{streams = Streams#{StreamId => Stream}}.

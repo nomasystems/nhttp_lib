@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `nhttp_h3:buffered/2` and `nhttp_h3:stream_ignored/2`.
+- `nhttp_h3_frame:decode_header/1` and `nhttp_h3_frame:decode_payload/2`.
+
+### Changed
+
+- Requires nquic 1.3.0
+- `nhttp_h3:recv/4` gives DATA payload as it arrives. One DATA frame can give
+  several `data` events.
+
+### Fixed
+
+- `nhttp_h3` no longer buffers whole DATA and unknown frames. HEADERS,
+  PUSH_PROMISE and control frames have a size bound (RFC 9114 Section 10.5).
+- A stream that ends inside a frame is `h3_frame_error` (RFC 9114 Section
+  7.1).
+
 ## [2.2.0]
 
 ### Added

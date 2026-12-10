@@ -76,6 +76,9 @@ Which declared shape the parser returned. `parsed` is `{ok, _, _}`,
 -define(H2_MAX_FRAME_SIZE, 16384).
 -define(H2_FRAME_HEADER_SIZE, 9).
 
+%% The first reserved frame type of RFC 9114 Section 7.2.8, 0x1f * N + 0x21.
+-define(H3_GREASE_FRAME_TYPE, 16#21).
+
 %% RFC 6455 Section 5.2: a 2-octet header, an 8-octet length, a 4-octet key.
 -define(WS_CAP, 65536).
 -define(WS_MAX_HEADER, 14).
@@ -137,7 +140,24 @@ check(h2_frame, Bin) ->
         fun is_h2_frame/1
     );
 check(h3_frame, Bin) ->
-    rest_result(fun() -> nhttp_h3_frame:decode(Bin) end, Bin, infinity, fun is_h3_frame/1);
+    Checks = [
+        fun() ->
+            rest_result(
+                fun() -> nhttp_h3_frame:decode_header(Bin) end,
+                Bin,
+                infinity,
+                fun is_h3_frame_header/1
+            )
+        end
+        | [
+            fun() -> payload_result(fun() -> nhttp_h3_frame:decode_payload(Type, Bin) end) end
+         || Type <- h3_frame_types()
+        ]
+    ],
+    maybe
+        ok ?= findings_only(Checks),
+        rest_result(fun() -> nhttp_h3_frame:decode(Bin) end, Bin, infinity, fun is_h3_frame/1)
+    end;
 check(hpack, Bin) ->
     hpack_block(Bin);
 check(qpack, Bin) ->
@@ -182,6 +202,14 @@ combine([], Deepest) ->
 combine([Call | Rest], Deepest) ->
     case Call() of
         {ok, Outcome} -> combine(Rest, deepest(Outcome, Deepest));
+        {error, _Finding} = Error -> Error
+    end.
+
+-doc "Run checks whose outcome does not count, and keep only their findings.".
+-spec findings_only([fun(() -> result())]) -> ok | {error, finding()}.
+findings_only(Calls) ->
+    case combine(Calls) of
+        {ok, _Outcome} -> ok;
         {error, _Finding} = Error -> Error
     end.
 
@@ -653,6 +681,17 @@ check_more(N, Bound) when is_integer(N), N >= 1 ->
 check_more(N, _Bound) ->
     {error, {non_positive_more, N}}.
 
+-doc "Check a decoder that reads a whole payload and returns `{ok, T} | {error, Reason}`.".
+-spec payload_result(fun(() -> term())) -> result().
+payload_result(Fun) ->
+    try Fun() of
+        {ok, Frame} -> check_shape(Frame, fun is_h3_frame/1);
+        {error, _Reason} -> {ok, refused};
+        Other -> {error, {undeclared_return, Other}}
+    catch
+        Class:Reason:Stack -> {error, {crash, Class, Reason, Stack}}
+    end.
+
 -doc "An unparsed tail must be a proper suffix of the input and strictly shorter than it.".
 -spec check_rest(binary(), binary()) -> result().
 check_rest(Bin, Rest) when byte_size(Rest) >= byte_size(Bin) ->
@@ -770,6 +809,21 @@ is_h3_frame({goaway, Id}) -> is_integer(Id);
 is_h3_frame({max_push_id, PushId}) -> is_integer(PushId);
 is_h3_frame({unknown, Type, Payload}) -> is_integer(Type) andalso is_binary(Payload);
 is_h3_frame(_) -> false.
+
+-spec is_h3_frame_header(term()) -> boolean().
+is_h3_frame_header({Type, Length}) when is_integer(Length), Length >= 0 ->
+    lists:member(Type, h3_frame_types()) orelse is_unknown_h3_frame_type(Type);
+is_h3_frame_header(_) ->
+    false.
+
+-spec is_unknown_h3_frame_type(term()) -> boolean().
+is_unknown_h3_frame_type({unknown, Type}) -> is_integer(Type) andalso Type >= 0;
+is_unknown_h3_frame_type(_) -> false.
+
+-doc "Every frame type of `t:nhttp_h3_frame:frame_type/0`, with one unknown type.".
+-spec h3_frame_types() -> [nhttp_h3_frame:frame_type()].
+h3_frame_types() ->
+    [data, headers, cancel_push, settings, push_promise, goaway, max_push_id, {unknown, ?H3_GREASE_FRAME_TYPE}].
 
 %%%-----------------------------------------------------------------------------
 %%% CORPUS

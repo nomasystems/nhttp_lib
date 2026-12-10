@@ -20,7 +20,8 @@ all() ->
         {group, settings},
         {group, forbidden_frames},
         {group, unknown_frames},
-        {group, error_handling}
+        {group, error_handling},
+        {group, frame_header}
     ].
 
 groups() ->
@@ -84,6 +85,14 @@ groups() ->
             decode_invalid_cancel_push_trailing,
             decode_invalid_goaway_trailing,
             decode_invalid_max_push_id_trailing
+        ]},
+        {frame_header, [parallel], [
+            decode_header_data,
+            decode_header_unknown_large,
+            decode_header_incomplete,
+            decode_header_forbidden_h2_type,
+            decode_payload_agrees_with_decode,
+            decode_payload_goaway_trailing
         ]}
     ].
 
@@ -397,8 +406,71 @@ decode_invalid_max_push_id_trailing(_Config) ->
     ?assertEqual({error, h3_frame_error}, nhttp_h3_frame:decode(Bin)).
 
 %%%-----------------------------------------------------------------------------
+%%% FRAME HEADER TESTS
+%%%-----------------------------------------------------------------------------
+
+decode_header_data(_Config) ->
+    Bin = <<(make_raw_header(16#00, 4194304))/binary, "xy">>,
+    ?assertEqual({ok, {data, 4194304}, <<"xy">>}, nhttp_h3_frame:decode_header(Bin)).
+
+decode_header_unknown_large(_Config) ->
+    Bin = make_raw_header(16#21, 1 bsl 40),
+    ?assertEqual({ok, {{unknown, 16#21}, 1 bsl 40}, <<>>}, nhttp_h3_frame:decode_header(Bin)).
+
+decode_header_incomplete(_Config) ->
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<>>)),
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<16#00>>)),
+    ?assertEqual({more, 1}, nhttp_h3_frame:decode_header(<<16#00, 16#C0, 0, 0>>)).
+
+decode_header_forbidden_h2_type(_Config) ->
+    lists:foreach(
+        fun(Type) ->
+            ?assertEqual(
+                {error, h3_frame_unexpected},
+                nhttp_h3_frame:decode_header(make_raw_header(Type, 1 bsl 30))
+            )
+        end,
+        [16#02, 16#06, 16#08, 16#09]
+    ).
+
+decode_payload_agrees_with_decode(_Config) ->
+    {ok, Settings} = nhttp_h3_frame:settings(#{qpack_max_table_capacity => 4096}),
+    {ok, Data} = nhttp_h3_frame:data(<<"body">>),
+    {ok, Headers} = nhttp_h3_frame:headers(<<1, 2, 3>>),
+    {ok, Goaway} = nhttp_h3_frame:goaway(16),
+    {ok, MaxPushId} = nhttp_h3_frame:max_push_id(9),
+    {ok, CancelPush} = nhttp_h3_frame:cancel_push(4),
+    {ok, PushPromise} = nhttp_h3_frame:push_promise(2, <<7, 8>>),
+    Frames = [
+        Settings,
+        Data,
+        Headers,
+        Goaway,
+        MaxPushId,
+        CancelPush,
+        PushPromise,
+        make_raw_frame(16#21, <<"grease">>)
+    ],
+    lists:foreach(
+        fun(Frame) ->
+            Bin = iolist_to_binary(Frame),
+            {ok, Decoded, <<>>} = nhttp_h3_frame:decode(Bin),
+            {ok, {Type, Length}, Payload} = nhttp_h3_frame:decode_header(Bin),
+            ?assertEqual(Length, byte_size(Payload)),
+            ?assertEqual({ok, Decoded}, nhttp_h3_frame:decode_payload(Type, Payload))
+        end,
+        Frames
+    ).
+
+decode_payload_goaway_trailing(_Config) ->
+    ?assertEqual({error, h3_frame_error}, nhttp_h3_frame:decode_payload(goaway, <<10, 16#FF>>)).
+
+%%%-----------------------------------------------------------------------------
 %%% HELPERS
 %%%-----------------------------------------------------------------------------
+
+make_raw_header(Type, Length) ->
+    <<(nquic_varint:encode(Type))/binary, (nquic_varint:encode(Length))/binary>>.
 
 make_raw_frame(Type, Payload) ->
     TypeBin = nquic_varint:encode(Type),

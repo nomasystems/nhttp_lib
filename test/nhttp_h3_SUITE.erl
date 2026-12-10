@@ -28,7 +28,8 @@ all() ->
         {group, push_client},
         {group, additional_coverage},
         {group, error_cases},
-        {group, send_response}
+        {group, send_response},
+        {group, streamed_frames}
     ].
 
 groups() ->
@@ -143,6 +144,7 @@ groups() ->
             partial_uni_stream_type_fin,
             forbidden_h2_frame_on_request_stream,
             malformed_frame_on_request_stream,
+            malformed_frame_on_control_stream,
             request_stream_byte_at_a_time
         ]},
         {error_cases, [parallel], [
@@ -159,6 +161,30 @@ groups() ->
             send_response_stream_removed,
             send_response_after_goaway_error,
             send_response_decodable_frames
+        ]},
+        {streamed_frames, [parallel], [
+            data_frame_streamed_server,
+            data_frame_streamed_client,
+            unknown_frame_skipped_on_request_stream,
+            unknown_frame_skipped_on_control_stream,
+            headers_frame_above_default_bound,
+            headers_frame_above_local_bound,
+            push_promise_frame_above_bound,
+            settings_frame_above_bound,
+            stream_ends_inside_data_frame,
+            stream_ends_inside_frame_header,
+            stream_ends_inside_headers_frame,
+            stream_ends_inside_unknown_frame,
+            content_length_exceeded_inside_data_frame,
+            data_before_headers_refused_at_header,
+            data_on_control_stream_refused_at_header,
+            settings_on_request_stream_refused_at_header,
+            forbidden_h2_frame_refused_at_header,
+            goaway_overlong_refused_at_header,
+            unknown_first_on_control_refused_at_header,
+            stream_ignored_reserved_type,
+            stream_ignored_push_stream_on_client,
+            stream_ignored_false_for_known_streams
         ]}
     ].
 
@@ -1178,13 +1204,18 @@ partial_uni_stream_type_fin(_Config) ->
     {ok, [], _, _} = nhttp_h3:recv(Client, 3, <<16#40>>, fin).
 
 malformed_frame_on_request_stream(_Config) ->
-    {ok, Server} = init_server_with_settings(),
-    TypeBin = nquic_varint:encode(16#07),
-    LenBin = nquic_varint:encode(0),
-    MalformedFrame = iolist_to_binary([TypeBin, LenBin]),
+    {ok, Client} = init_client_with_peer_settings(),
+    {ok, Client1, _} = nhttp_h3:send_headers(Client, 4, get_headers(), fin),
     ?assertMatch(
         {error, {connection_error, h3_frame_error, _}},
-        nhttp_h3:recv(Server, 0, MalformedFrame, nofin)
+        nhttp_h3:recv(Client1, 4, frame_header(16#05, 0), nofin)
+    ).
+
+malformed_frame_on_control_stream(_Config) ->
+    {ok, Client} = init_client_with_settings(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_error, _}},
+        nhttp_h3:recv(Client, 3, frame_header(16#07, 0), nofin)
     ).
 
 request_stream_byte_at_a_time(_Config) ->
@@ -1340,8 +1371,249 @@ send_response_decodable_frames(_Config) ->
     ?assertEqual(<<>>, Leftover).
 
 %%%-----------------------------------------------------------------------------
+%%% STREAMED FRAME TESTS (RFC 9114 Section 7.1, Section 9)
+%%%-----------------------------------------------------------------------------
+
+data_frame_streamed_server(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    {ok, [{request, 0, _, nofin}], Server1, _} =
+        nhttp_h3:recv(Server, 0, upload_headers([]), nofin),
+    assert_data_streamed(Server1, 0).
+
+data_frame_streamed_client(_Config) ->
+    {ok, Client} = init_client_with_peer_settings(),
+    {ok, Client1, _} = nhttp_h3:send_headers(Client, 0, get_headers(), fin),
+    ResponseData = encode_headers_for_test([{<<":status">>, <<"200">>}]),
+    {ok, [{response, 0, _, nofin}], Client2, _} =
+        nhttp_h3:recv(Client1, 0, ResponseData, nofin),
+    assert_data_streamed(Client2, 0).
+
+unknown_frame_skipped_on_request_stream(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    {ok, [{request, 0, _, nofin}], Server1, _} =
+        nhttp_h3:recv(Server, 0, upload_headers([]), nofin),
+    Pieces = [frame_header(16#21, 1 bsl 40) | lists:duplicate(64, <<0:(16384 * 8)>>)],
+    {Events, _} = feed_pieces(Server1, 0, Pieces, nofin, 16),
+    ?assertEqual([], Events).
+
+unknown_frame_skipped_on_control_stream(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    Pieces = [frame_header(16#21, 1 bsl 40) | lists:duplicate(64, <<0:(16384 * 8)>>)],
+    {Events, _} = feed_pieces(Server, 2, Pieces, nofin, 16),
+    ?assertEqual([], Events).
+
+headers_frame_above_default_bound(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    ?assertMatch(
+        {ok, [], _, _},
+        nhttp_h3:recv(Server, 0, frame_header(16#01, 65536), nofin)
+    ),
+    ?assertMatch(
+        {error, {stream_error, 0, h3_message_error, _}},
+        nhttp_h3:recv(Server, 0, frame_header(16#01, 65537), nofin)
+    ).
+
+headers_frame_above_local_bound(_Config) ->
+    {ok, Server} = init_server_with_local_settings(#{max_field_section_size => 1000}),
+    ?assertMatch(
+        {ok, [], _, _},
+        nhttp_h3:recv(Server, 0, frame_header(16#01, 1000), nofin)
+    ),
+    ?assertMatch(
+        {error, {stream_error, 0, h3_message_error, _}},
+        nhttp_h3:recv(Server, 0, frame_header(16#01, 1001), nofin)
+    ).
+
+push_promise_frame_above_bound(_Config) ->
+    {ok, Client} = init_client_with_peer_settings(),
+    {ok, Client1, _} = nhttp_h3:send_headers(Client, 4, get_headers(), fin),
+    ?assertMatch(
+        {error, {stream_error, 4, h3_message_error, _}},
+        nhttp_h3:recv(Client1, 4, frame_header(16#05, 65537), nofin)
+    ).
+
+settings_frame_above_bound(_Config) ->
+    {ok, Client} = init_client(),
+    ?assertMatch(
+        {error, {connection_error, h3_excessive_load, _}},
+        nhttp_h3:recv(Client, 3, <<0, (frame_header(16#04, 65537))/binary>>, nofin)
+    ).
+
+stream_ends_inside_data_frame(_Config) ->
+    {ok, Server} = server_with_upload_open(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_error, _}},
+        nhttp_h3:recv(Server, 0, <<(frame_header(16#00, 10))/binary, "12345">>, fin)
+    ).
+
+stream_ends_inside_frame_header(_Config) ->
+    {ok, Server} = server_with_upload_open(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_error, _}},
+        nhttp_h3:recv(Server, 0, <<16#00>>, fin)
+    ).
+
+stream_ends_inside_headers_frame(_Config) ->
+    {ok, Server} = server_with_upload_open(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_error, _}},
+        nhttp_h3:recv(Server, 0, <<(frame_header(16#01, 50))/binary, "0123456789">>, fin)
+    ).
+
+stream_ends_inside_unknown_frame(_Config) ->
+    {ok, Server} = server_with_upload_open(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_error, _}},
+        nhttp_h3:recv(Server, 0, <<(frame_header(16#21, 100))/binary, "0123456789">>, fin)
+    ).
+
+content_length_exceeded_inside_data_frame(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    {ok, [{request, 0, _, nofin}], Server1, _} =
+        nhttp_h3:recv(Server, 0, upload_headers([{<<"content-length">>, <<"10">>}]), nofin),
+    ?assertMatch(
+        {error, {stream_error, 0, h3_message_error, _}},
+        nhttp_h3:recv(Server1, 0, <<(frame_header(16#00, 20))/binary, "0123456789ab">>, nofin)
+    ).
+
+data_before_headers_refused_at_header(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_unexpected, _}},
+        nhttp_h3:recv(Server, 0, frame_header(16#00, 1 bsl 30), nofin)
+    ).
+
+data_on_control_stream_refused_at_header(_Config) ->
+    {ok, Client} = init_client_with_settings(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_unexpected, _}},
+        nhttp_h3:recv(Client, 3, frame_header(16#00, 1 bsl 30), nofin)
+    ).
+
+settings_on_request_stream_refused_at_header(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_unexpected, _}},
+        nhttp_h3:recv(Server, 0, frame_header(16#04, 1 bsl 30), nofin)
+    ).
+
+forbidden_h2_frame_refused_at_header(_Config) ->
+    {ok, Server} = init_server_with_settings(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_unexpected, _}},
+        nhttp_h3:recv(Server, 0, frame_header(16#06, 1 bsl 30), nofin)
+    ),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_unexpected, _}},
+        nhttp_h3:recv(Server, 2, frame_header(16#06, 1 bsl 30), nofin)
+    ).
+
+goaway_overlong_refused_at_header(_Config) ->
+    {ok, Client} = init_client_with_settings(),
+    ?assertMatch(
+        {error, {connection_error, h3_frame_error, _}},
+        nhttp_h3:recv(Client, 3, frame_header(16#07, 9), nofin)
+    ).
+
+unknown_first_on_control_refused_at_header(_Config) ->
+    {ok, Client} = init_client(),
+    ?assertMatch(
+        {error, {connection_error, h3_missing_settings, _}},
+        nhttp_h3:recv(Client, 3, <<0, (frame_header(16#21, 1 bsl 30))/binary>>, nofin)
+    ).
+
+stream_ignored_reserved_type(_Config) ->
+    {ok, Client} = init_client_with_peer_settings(),
+    GreaseType = nquic_varint:encode(16#1F * 5 + 16#21),
+    {ok, [], Client1, _} = nhttp_h3:recv(Client, 15, GreaseType, nofin),
+    ?assert(nhttp_h3:stream_ignored(Client1, 15)).
+
+stream_ignored_push_stream_on_client(_Config) ->
+    {ok, Client} = init_client_with_peer_settings(),
+    {ok, [], Client1, _} = nhttp_h3:recv(Client, 15, <<1>>, nofin),
+    ?assert(nhttp_h3:stream_ignored(Client1, 15)).
+
+stream_ignored_false_for_known_streams(_Config) ->
+    {ok, Client} = init_client_with_peer_settings(),
+    ?assertNot(nhttp_h3:stream_ignored(Client, 3)),
+    ?assertNot(nhttp_h3:stream_ignored(Client, 7)),
+    ?assertNot(nhttp_h3:stream_ignored(Client, 11)),
+    ?assertNot(nhttp_h3:stream_ignored(Client, 0)),
+    ?assertNot(nhttp_h3:stream_ignored(Client, 99)).
+
+%%%-----------------------------------------------------------------------------
 %%% HELPERS
 %%%-----------------------------------------------------------------------------
+
+assert_data_streamed(Conn, StreamId) ->
+    Payload = binary:copy(<<"0123456789abcdef">>, 262144),
+    Frame = <<(frame_header(16#00, byte_size(Payload)))/binary, Payload/binary>>,
+    Pieces = split_every(Frame, 16384),
+    {Events, _} = feed_pieces(Conn, StreamId, Pieces, fin, 9),
+    ?assertEqual(length(Pieces), length(Events)),
+    {NofinEvents, [LastEvent]} = lists:split(length(Events) - 1, Events),
+    ?assertEqual([], [E || E <- NofinEvents, not is_data_nofin(E, StreamId)]),
+    ?assertMatch({data, StreamId, _, fin}, LastEvent),
+    ?assertEqual(Payload, iolist_to_binary([Data || {data, _, Data, _} <- Events])).
+
+feed_pieces(Conn, StreamId, Pieces, LastFin, Bound) ->
+    feed_pieces(Conn, StreamId, Pieces, LastFin, Bound, []).
+
+feed_pieces(Conn, StreamId, [Piece], LastFin, Bound, Acc) ->
+    {ok, Events, Next, _} = nhttp_h3:recv(Conn, StreamId, Piece, LastFin),
+    ?assert(nhttp_h3:buffered(Next, StreamId) =< Bound),
+    {lists:reverse(Acc, Events), Next};
+feed_pieces(Conn, StreamId, [Piece | Rest], LastFin, Bound, Acc) ->
+    {ok, Events, Next, _} = nhttp_h3:recv(Conn, StreamId, Piece, nofin),
+    ?assert(nhttp_h3:buffered(Next, StreamId) =< Bound),
+    feed_pieces(Next, StreamId, Rest, LastFin, Bound, lists:reverse(Events, Acc)).
+
+frame_header(Type, Length) ->
+    <<(nquic_varint:encode(Type))/binary, (nquic_varint:encode(Length))/binary>>.
+
+is_data_nofin({data, StreamId, _, nofin}, StreamId) -> true;
+is_data_nofin(_, _) -> false.
+
+get_headers() ->
+    [
+        {<<":method">>, <<"GET">>},
+        {<<":scheme">>, <<"https">>},
+        {<<":path">>, <<"/">>},
+        {<<":authority">>, <<"example.com">>}
+    ].
+
+server_with_upload_open() ->
+    {ok, Server} = init_server_with_settings(),
+    {ok, [{request, 0, _, nofin}], Server1, _} =
+        nhttp_h3:recv(Server, 0, upload_headers([]), nofin),
+    {ok, Server1}.
+
+split_every(Bin, Size) when byte_size(Bin) =< Size ->
+    [Bin];
+split_every(Bin, Size) ->
+    <<Piece:Size/binary, Rest/binary>> = Bin,
+    [Piece | split_every(Rest, Size)].
+
+upload_headers(Extra) ->
+    encode_headers_for_test(
+        [
+            {<<":method">>, <<"POST">>},
+            {<<":scheme">>, <<"https">>},
+            {<<":path">>, <<"/upload">>},
+            {<<":authority">>, <<"example.com">>}
+            | Extra
+        ]
+    ).
+
+init_server_with_local_settings(Settings) ->
+    Server = nhttp_h3:new(server, Settings),
+    {ok, Server1, _Actions} = nhttp_h3:init_local_streams(Server, #{
+        control => 3, encoder => 7, decoder => 11
+    }),
+    {ok, SettingsFrame} = nhttp_h3_frame:settings(#{}),
+    ControlData = <<0, (iolist_to_binary(SettingsFrame))/binary>>,
+    {ok, _, Server2, _} = nhttp_h3:recv(Server1, 2, ControlData, nofin),
+    {ok, Server2}.
 
 init_server() ->
     {ok, nhttp_h3:new(server, #{})}.

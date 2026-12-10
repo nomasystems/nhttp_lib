@@ -25,6 +25,8 @@ RFC 9114 Section 9.
     cancel_push/1,
     data/1,
     decode/1,
+    decode_header/1,
+    decode_payload/2,
     goaway/1,
     headers/1,
     max_push_id/1,
@@ -38,6 +40,8 @@ RFC 9114 Section 9.
 -export_type([
     decode_error/0,
     decode_result/0,
+    frame_type/0,
+    header_result/0,
     h3_settings/0,
     t/0
 ]).
@@ -66,6 +70,21 @@ RFC 9114 Section 9.
     {ok, t(), Rest :: binary()}
     | {more, pos_integer()}
     | {error, decode_error()}.
+
+-type frame_type() ::
+    data
+    | headers
+    | cancel_push
+    | settings
+    | push_promise
+    | goaway
+    | max_push_id
+    | {unknown, Type :: non_neg_integer()}.
+
+-type header_result() ::
+    {ok, {frame_type(), Length :: non_neg_integer()}, Rest :: binary()}
+    | {more, pos_integer()}
+    | {error, h3_frame_unexpected}.
 
 -type decode_error() ::
     h3_frame_unexpected
@@ -115,16 +134,77 @@ decode(Bin) ->
         {ok, Length, Rest1} ?= varint_decode(Rest0),
         true ?= byte_size(Rest1) >= Length,
         <<Payload:Length/binary, Rest/binary>> = Rest1,
-        case decode_frame(Type, Payload) of
-            {ok, Frame} -> {ok, Frame, Rest};
-            {error, _} = E -> E
-        end
+        {ok, FrameType} ?= frame_type(Type),
+        {ok, Frame} ?= decode_payload(FrameType, Payload),
+        {ok, Frame, Rest}
     else
-        {error, incomplete_binary} ->
-            {more, 1};
-        false ->
-            {more, 1}
+        {error, incomplete_binary} -> {more, 1};
+        false -> {more, 1};
+        {error, Reason} -> {error, Reason}
     end.
+
+-doc """
+Decode the Type and Length fields of an HTTP/3 frame (RFC 9114 Section 7.1).
+
+`Rest` starts at the first octet of the frame payload. A caller reads the
+payload as it arrives, and gives it to `decode_payload/2` when the frame type
+needs the whole payload. A type that RFC 9114 Section 7.2.8 reserves from
+HTTP/2 is refused here, before any payload octet.
+""".
+-spec decode_header(binary()) -> header_result().
+decode_header(Bin) ->
+    maybe
+        {ok, Type, Rest0} ?= varint_decode(Bin),
+        {ok, Length, Rest} ?= varint_decode(Rest0),
+        {ok, FrameType} ?= frame_type(Type),
+        {ok, {FrameType, Length}, Rest}
+    else
+        {error, incomplete_binary} -> {more, 1};
+        {error, h3_frame_unexpected} -> {error, h3_frame_unexpected}
+    end.
+
+-doc """
+Decode the whole payload of a frame whose header `decode_header/1` read.
+
+A payload that holds more or fewer octets than the fields of its frame type is
+refused with `h3_frame_error` (RFC 9114 Section 7.1).
+""".
+-spec decode_payload(frame_type(), binary()) ->
+    {ok, t()} | {error, h3_frame_error | h3_settings_error}.
+decode_payload(data, Payload) ->
+    {ok, {data, Payload}};
+decode_payload(headers, Payload) ->
+    {ok, {headers, Payload}};
+decode_payload(cancel_push, Payload) ->
+    case nquic_varint:decode(Payload) of
+        {ok, PushId, <<>>} -> {ok, {cancel_push, PushId}};
+        {ok, _, _} -> {error, h3_frame_error};
+        {error, incomplete_binary} -> {ok, {cancel_push, 0}}
+    end;
+decode_payload(settings, Payload) ->
+    case decode_settings_payload(Payload, #{}) of
+        {ok, Settings} -> {ok, {settings, Settings}};
+        {error, _} = E -> E
+    end;
+decode_payload(push_promise, Payload) ->
+    case nquic_varint:decode(Payload) of
+        {ok, PushId, FieldSection} -> {ok, {push_promise, PushId, FieldSection}};
+        {error, incomplete_binary} -> {error, h3_frame_error}
+    end;
+decode_payload(goaway, Payload) ->
+    case nquic_varint:decode(Payload) of
+        {ok, Id, <<>>} -> {ok, {goaway, Id}};
+        {ok, _, _} -> {error, h3_frame_error};
+        {error, incomplete_binary} -> {error, h3_frame_error}
+    end;
+decode_payload(max_push_id, Payload) ->
+    case nquic_varint:decode(Payload) of
+        {ok, PushId, <<>>} -> {ok, {max_push_id, PushId}};
+        {ok, _, _} -> {error, h3_frame_error};
+        {error, incomplete_binary} -> {error, h3_frame_error}
+    end;
+decode_payload({unknown, Type}, Payload) ->
+    {ok, {unknown, Type, Payload}}.
 
 %%%-----------------------------------------------------------------------------
 %% ENCODING
@@ -218,49 +298,30 @@ apply_setting(?SETTINGS_ENABLE_CONNECT_PROTOCOL, _Value, _Settings) ->
 apply_setting(_Id, _Value, Settings) ->
     {ok, Settings}.
 
--spec decode_frame(non_neg_integer(), binary()) ->
-    {ok, t()} | {error, decode_error()}.
-decode_frame(?FRAME_DATA, Payload) ->
-    {ok, {data, Payload}};
-decode_frame(?FRAME_HEADERS, Payload) ->
-    {ok, {headers, Payload}};
-decode_frame(?FRAME_CANCEL_PUSH, Payload) ->
-    case nquic_varint:decode(Payload) of
-        {ok, PushId, <<>>} -> {ok, {cancel_push, PushId}};
-        {ok, _, _} -> {error, h3_frame_error};
-        {error, incomplete_binary} -> {ok, {cancel_push, 0}}
-    end;
-decode_frame(?FRAME_SETTINGS, Payload) ->
-    case decode_settings_payload(Payload, #{}) of
-        {ok, Settings} -> {ok, {settings, Settings}};
-        {error, _} = E -> E
-    end;
-decode_frame(?FRAME_PUSH_PROMISE, Payload) ->
-    case nquic_varint:decode(Payload) of
-        {ok, PushId, FieldSection} -> {ok, {push_promise, PushId, FieldSection}};
-        {error, incomplete_binary} -> {error, h3_frame_error}
-    end;
-decode_frame(?FRAME_GOAWAY, Payload) ->
-    case nquic_varint:decode(Payload) of
-        {ok, Id, <<>>} -> {ok, {goaway, Id}};
-        {ok, _, _} -> {error, h3_frame_error};
-        {error, incomplete_binary} -> {error, h3_frame_error}
-    end;
-decode_frame(?FRAME_MAX_PUSH_ID, Payload) ->
-    case nquic_varint:decode(Payload) of
-        {ok, PushId, <<>>} -> {ok, {max_push_id, PushId}};
-        {ok, _, _} -> {error, h3_frame_error};
-        {error, incomplete_binary} -> {error, h3_frame_error}
-    end;
-decode_frame(Type, _Payload) when
+-spec frame_type(non_neg_integer()) -> {ok, frame_type()} | {error, h3_frame_unexpected}.
+frame_type(?FRAME_DATA) ->
+    {ok, data};
+frame_type(?FRAME_HEADERS) ->
+    {ok, headers};
+frame_type(?FRAME_CANCEL_PUSH) ->
+    {ok, cancel_push};
+frame_type(?FRAME_SETTINGS) ->
+    {ok, settings};
+frame_type(?FRAME_PUSH_PROMISE) ->
+    {ok, push_promise};
+frame_type(?FRAME_GOAWAY) ->
+    {ok, goaway};
+frame_type(?FRAME_MAX_PUSH_ID) ->
+    {ok, max_push_id};
+frame_type(Type) when
     Type =:= ?H2_FRAME_PRIORITY;
     Type =:= ?H2_FRAME_PING;
     Type =:= ?H2_FRAME_WINDOW_UPDATE;
     Type =:= ?H2_FRAME_CONTINUATION
 ->
     {error, h3_frame_unexpected};
-decode_frame(Type, Payload) ->
-    {ok, {unknown, Type, Payload}}.
+frame_type(Type) ->
+    {ok, {unknown, Type}}.
 
 -spec decode_settings_payload(binary(), h3_settings()) ->
     {ok, h3_settings()} | {error, decode_error()}.
